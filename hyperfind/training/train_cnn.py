@@ -35,6 +35,7 @@ from sklearn.metrics import (
     cohen_kappa_score,
     confusion_matrix,
 )
+from torch.amp import GradScaler, autocast
 from torch.optim import AdamW
 from torch.optim.lr_scheduler import CosineAnnealingLR
 from torch.utils.tensorboard import SummaryWriter
@@ -70,9 +71,15 @@ def run_epoch(
     optimiser: torch.optim.Optimizer | None,
     device: torch.device,
     grad_clip: float = 1.0,
+    scaler: GradScaler | None = None,
 ) -> tuple[float, np.ndarray, np.ndarray]:
     """
     Run one full epoch.  If optimiser is None, runs in eval mode.
+
+    Parameters
+    ----------
+    scaler : GradScaler | None
+        AMP gradient scaler.  Pass None to disable mixed precision.
 
     Returns
     -------
@@ -80,7 +87,8 @@ def run_epoch(
     all_labels : np.ndarray
     all_preds  : np.ndarray
     """
-    training = optimiser is not None
+    training   = optimiser is not None
+    amp_device = device.type if device.type in ("cuda", "cpu") else "cpu"
     model.train(training)
 
     total_loss = 0.0
@@ -94,14 +102,22 @@ def run_epoch(
         label    = batch["label"].to(device)         # (1,)
 
         with torch.set_grad_enabled(training):
-            logits, _ = model(axial, coronal, sagittal)   # (3,)
-            loss = criterion(logits.unsqueeze(0), label)
+            with autocast(device_type=amp_device, enabled=(scaler is not None)):
+                logits, _ = model(axial, coronal, sagittal)   # (3,)
+                loss = criterion(logits.unsqueeze(0), label)
 
         if training:
             optimiser.zero_grad()
-            loss.backward()
-            nn.utils.clip_grad_norm_(model.parameters(), grad_clip)
-            optimiser.step()
+            if scaler is not None:
+                scaler.scale(loss).backward()
+                scaler.unscale_(optimiser)
+                nn.utils.clip_grad_norm_(model.parameters(), grad_clip)
+                scaler.step(optimiser)
+                scaler.update()
+            else:
+                loss.backward()
+                nn.utils.clip_grad_norm_(model.parameters(), grad_clip)
+                optimiser.step()
 
         total_loss += loss.item()
         all_labels.append(label.item())
@@ -207,6 +223,12 @@ def main(cfg: dict):
     criterion = HyperfindLoss.from_config(cfg, class_weights=class_weights).to(device)
 
     train_cfg = cfg.get("training", {})
+
+    # AMP: enabled by default on CUDA; always off on CPU
+    use_amp = train_cfg.get("amp", True) and device.type == "cuda"
+    scaler  = GradScaler(device="cuda") if use_amp else None
+    logger.info("Automatic mixed precision: %s", "enabled" if use_amp else "disabled")
+
     optimiser = AdamW(
         filter(lambda p: p.requires_grad, model.parameters()),
         lr=train_cfg.get("lr", 1e-4),
@@ -226,6 +248,7 @@ def main(cfg: dict):
         tr_loss, tr_labels, tr_preds = run_epoch(
             model, train_loader, criterion, optimiser, device,
             grad_clip=train_cfg.get("grad_clip", 1.0),
+            scaler=scaler,
         )
         scheduler.step()
 

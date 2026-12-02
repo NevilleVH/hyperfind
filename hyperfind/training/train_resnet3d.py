@@ -9,9 +9,17 @@ What it does
 ------------
 1. Load BIDS dataset and create participant-level stratified splits.
 2. Optionally load MedicalNet pretrained weights.
-3. Train with AdamW + cosine-annealing LR, weighted cross-entropy loss,
-   early stopping on val balanced_accuracy.
+3. Train with AdamW + cosine-annealing LR, HyperfindLoss (EMD + Focal +
+   class weights), automatic mixed precision (AMP), early stopping on val
+   balanced_accuracy.
 4. Log metrics to TensorBoard; save best checkpoint.
+
+AMP notes
+---------
+Automatic mixed precision (torch.cuda.amp) is enabled by default on CUDA
+and disabled automatically on CPU.  It uses float16 for most operations,
+roughly halving memory use and giving ~1.5–2× throughput on A100/L40S with
+no loss in model quality.  Disable via config: training.amp: false.
 """
 
 from __future__ import annotations
@@ -26,6 +34,7 @@ import torch
 import torch.nn as nn
 import yaml
 from sklearn.metrics import balanced_accuracy_score, cohen_kappa_score, f1_score
+from torch.amp import GradScaler, autocast
 from torch.optim import AdamW
 from torch.optim.lr_scheduler import CosineAnnealingLR
 from torch.utils.tensorboard import SummaryWriter
@@ -71,10 +80,21 @@ def run_epoch(
     optimizer: torch.optim.Optimizer | None,
     device: torch.device,
     grad_clip: float = 1.0,
+    scaler: GradScaler | None = None,
 ) -> dict[str, float]:
-    """Run one epoch; returns dict of scalar metrics."""
+    """Run one epoch; returns dict of scalar metrics.
+
+    Parameters
+    ----------
+    scaler : GradScaler | None
+        AMP gradient scaler.  Pass None to disable mixed precision (CPU or
+        when training.amp is false in config).
+    """
     is_train = optimizer is not None
     model.train(is_train)
+
+    # autocast device type: 'cuda' or 'cpu' (no-op on CPU)
+    amp_device = device.type if device.type in ("cuda", "cpu") else "cpu"
 
     total_loss   = 0.0
     all_preds    = []
@@ -85,14 +105,22 @@ def run_epoch(
             volumes = batch["volume"].to(device)   # (B,1,H,W,D)
             labels  = batch["label"].to(device)    # (B,)
 
-            logits = model(volumes)
-            loss   = criterion(logits, labels)
+            with autocast(device_type=amp_device, enabled=(scaler is not None)):
+                logits = model(volumes)
+                loss   = criterion(logits, labels)
 
             if is_train:
                 optimizer.zero_grad()
-                loss.backward()
-                nn.utils.clip_grad_norm_(model.parameters(), grad_clip)
-                optimizer.step()
+                if scaler is not None:
+                    scaler.scale(loss).backward()
+                    scaler.unscale_(optimizer)
+                    nn.utils.clip_grad_norm_(model.parameters(), grad_clip)
+                    scaler.step(optimizer)
+                    scaler.update()
+                else:
+                    loss.backward()
+                    nn.utils.clip_grad_norm_(model.parameters(), grad_clip)
+                    optimizer.step()
 
             total_loss += loss.item() * labels.size(0)
             preds       = logits.argmax(dim=1).cpu().numpy()
@@ -204,11 +232,16 @@ def main(cfg: dict):
     ).to(device)
     criterion = HyperfindLoss.from_config(cfg, class_weights=class_weights).to(device)
 
-    n_epochs    = cfg["training"].get("n_epochs", 60)
-    lr          = cfg["training"].get("lr", 3e-4)
+    n_epochs     = cfg["training"].get("n_epochs", 60)
+    lr           = cfg["training"].get("lr", 3e-4)
     weight_decay = cfg["training"].get("weight_decay", 1e-4)
-    grad_clip   = cfg["training"].get("grad_clip", 1.0)
-    patience    = cfg["training"].get("patience", 10)
+    grad_clip    = cfg["training"].get("grad_clip", 1.0)
+    patience     = cfg["training"].get("patience", 10)
+
+    # AMP: enabled by default on CUDA; always off on CPU
+    use_amp = cfg["training"].get("amp", True) and device.type == "cuda"
+    scaler  = GradScaler(device="cuda") if use_amp else None
+    logger.info("Automatic mixed precision: %s", "enabled" if use_amp else "disabled")
 
     optimizer   = AdamW(
         filter(lambda p: p.requires_grad, model.parameters()),
@@ -222,8 +255,8 @@ def main(cfg: dict):
     best_ckpt_path   = out_dir / "best_model.pt"
 
     for epoch in range(1, n_epochs + 1):
-        train_m = run_epoch(model, train_loader, criterion, optimizer, device, grad_clip)
-        val_m   = run_epoch(model, val_loader,   criterion, None,      device)
+        train_m = run_epoch(model, train_loader, criterion, optimizer, device, grad_clip, scaler)
+        val_m   = run_epoch(model, val_loader,   criterion, None,      device, scaler=None)
 
         scheduler.step()
         lr_now = scheduler.get_last_lr()[0]
