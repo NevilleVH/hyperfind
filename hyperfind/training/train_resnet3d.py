@@ -177,7 +177,7 @@ def main(cfg: dict):
     synth_tsv = cfg["data"].get("synthetic_label_file")
     if synth_tsv and Path(synth_tsv).exists():
         import pandas as pd
-        from hyperfind.data.bids_dataset import RAW_TO_INT
+        from hyperfind.data.swoop_dataset import RAW_TO_INT
         synth_df = pd.read_csv(synth_tsv, sep="\t")
         synth_df["label"] = synth_df["qc_label"].str.lower().map(RAW_TO_INT)
         synth_df = synth_df.dropna(subset=["label"]).copy()
