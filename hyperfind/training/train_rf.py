@@ -35,7 +35,7 @@ from sklearn.metrics import (
 )
 from torch.utils.tensorboard import SummaryWriter
 
-from hyperfind.data.bids_dataset import BIDSDataset, INT_TO_STR, N_CLASSES
+from hyperfind.data.swoop_dataset import SwoopDataset as BIDSDataset, INT_TO_STR, N_CLASSES
 from hyperfind.features.iqm import FEATURE_NAMES, extract_iqms
 from hyperfind.models.random_forest import HyperfindRF
 
@@ -50,12 +50,15 @@ logger = logging.getLogger(__name__)
 # ── feature extraction with caching ──────────────────────────────────────────
 
 def _extract_one(idx: int, dataset: BIDSDataset, cache_dir: Path) -> np.ndarray:
+    import nibabel as nib
     row = dataset.df.iloc[idx]
-    scan_path = row["scan_path"]
-    cache_file = cache_dir / (scan_path.stem.replace(".nii", "") + "_iqm.npy")
+    # Cache key is the scan_name (unique per scan)
+    cache_file = cache_dir / (row["scan_name"] + "_iqm.npy")
     if cache_file.exists():
         return np.load(cache_file)
-    arr, _ = dataset.load_nifti(idx)
+    # Load axial volume for IQM extraction (representative orientation)
+    img = nib.load(row["axi_path"])
+    arr = img.get_fdata(dtype=np.float32)
     feats = extract_iqms(arr)
     np.save(cache_file, feats)
     return feats
@@ -123,11 +126,12 @@ def main(cfg: dict):
     writer = SummaryWriter(log_dir=str(run_dir / "tb"))
 
     # 1. Dataset
-    logger.info("Loading BIDS dataset from %s", cfg["data"]["bids_root"])
+    logger.info("Loading dataset from %s", cfg["data"]["data_root"])
     full_ds = BIDSDataset(
-        bids_root=cfg["data"]["bids_root"],
-        label_file=cfg["data"]["label_file"],
-        study_filter=cfg["data"].get("study_filter"),
+        data_root=cfg["data"]["data_root"],
+        label_files=cfg["data"]["label_files"],
+        qc_col=cfg["data"].get("qc_col", "QC_all_T2"),
+        dataset_filter=cfg["data"].get("dataset_filter"),
     )
     logger.info("%s", full_ds)
 

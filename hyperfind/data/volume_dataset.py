@@ -21,7 +21,7 @@ import numpy as np
 import torch
 from torch.utils.data import DataLoader, Dataset
 
-from hyperfind.data.bids_dataset import BIDSDataset
+from hyperfind.data.swoop_dataset import SwoopDataset as BIDSDataset
 
 logger = logging.getLogger(__name__)
 

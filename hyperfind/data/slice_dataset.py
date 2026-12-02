@@ -35,7 +35,7 @@ import torch
 from torch.utils.data import DataLoader, Dataset
 from torchvision import transforms
 
-from hyperfind.data.bids_dataset import BIDSDataset
+from hyperfind.data.swoop_dataset import SwoopDataset as BIDSDataset
 
 # ImageNet stats for pretrained MobileNetV2
 _IMAGENET_MEAN = [0.485, 0.456, 0.406]

@@ -17,7 +17,7 @@ import numpy as np
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.preprocessing import StandardScaler
 
-from hyperfind.data.bids_dataset import N_CLASSES, INT_TO_STR
+from hyperfind.data.swoop_dataset import N_CLASSES, INT_TO_STR
 
 
 class HyperfindRF:
