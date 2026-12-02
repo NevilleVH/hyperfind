@@ -108,12 +108,13 @@ class SliceBagDataset(Dataset):
         """Load and normalise volume, using cache if available."""
         row = self.ds.df.iloc[idx]
         if self.cache_dir is not None:
-            stem = Path(row["scan_path"]).name.replace(".nii.gz", "").replace(".nii", "")
-            cache_path = self.cache_dir / f"{stem}_norm.npy"
+            cache_path = self.cache_dir / f"{row['scan_name']}_norm.npy"
             if cache_path.exists():
                 return np.load(cache_path)
 
-        arr, _ = self.ds.load_nifti(idx)
+        # Load axial NIfTI as the primary volume for slice extraction
+        img = nib.load(row["axi_path"])
+        arr = img.get_fdata(dtype=np.float32)
         arr = _normalise(arr)
 
         if self.cache_dir is not None:
@@ -138,9 +139,7 @@ class SliceBagDataset(Dataset):
         row = self.ds.df.iloc[idx]
         arr = self._load_volume(idx)      # (X, Y, Z), float32, [0,1]
 
-        scan_id = f"sub-{row['participant_id']}"
-        if row.get("session_id"):
-            scan_id += f"_ses-{row['session_id']}"
+        scan_id = row["scan_name"]
 
         return {
             "axial":    self._bag(arr, axis=2),   # (Z, 3, H, W)

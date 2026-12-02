@@ -40,7 +40,7 @@ from torch.optim import AdamW
 from torch.optim.lr_scheduler import CosineAnnealingLR
 from torch.utils.tensorboard import SummaryWriter
 
-from hyperfind.data.swoop_dataset import SwoopDataset as BIDSDataset, INT_TO_STR, N_CLASSES
+from hyperfind.data.swoop_dataset import SwoopDataset as BIDSDataset, INT_TO_STR, N_CLASSES, RAW_TO_INT
 from hyperfind.data.slice_dataset import SliceBagDataset, make_loader
 from hyperfind.models.siamese_cnn import SiameseMILCNN
 from hyperfind.training.losses import HyperfindLoss
@@ -190,6 +190,26 @@ def main(cfg: dict):
         test_frac=cfg["data"].get("test_frac", 0.15),
         seed=cfg.get("seed", 42),
     )
+
+    # Optionally augment training set with synthetic Poor scans
+    synth_tsv = cfg["data"].get("synthetic_label_file")
+    if synth_tsv and Path(synth_tsv).exists():
+        import pandas as pd
+        synth_df = pd.read_csv(synth_tsv, sep="\t")
+        synth_df["label"] = synth_df["qc_label"].str.lower().map(RAW_TO_INT)
+        synth_df = synth_df.dropna(subset=["label"]).copy()
+        synth_df["label"] = synth_df["label"].astype(int)
+        train_bids.df = pd.concat(
+            [train_bids.df, synth_df], ignore_index=True
+        )
+        logger.info(
+            "Added %d synthetic Poor scans; total train=%d",
+            len(synth_df), len(train_bids),
+        )
+    elif synth_tsv:
+        logger.warning(
+            "synthetic_label_file set but not found: %s — skipping.", synth_tsv
+        )
 
     cache_dir = Path(cfg["output"].get("cache_dir", run_dir / "vol_cache"))
     img_size  = cfg["model"].get("img_size", 224)
