@@ -1,0 +1,163 @@
+# ── HYPERFIND Singularity container definition ────────────────────────────────
+#
+# Builds a self-contained runtime for all three HYPERFIND QC models:
+#   Model A  — Random Forest on IQMs
+#   Model B  — Siamese MobileNetV2 + Attention MIL (2D CNN)
+#   Model C  — 3D ResNet-18 with anisotropic convolutions
+#
+# Build (requires root or --fakeroot):
+#   singularity build hyperfind.sif hyperfind.def
+#
+# Run training (example):
+#   singularity exec --nv hyperfind.sif \
+#       python -m hyperfind.training.train_rf --config configs/rf.yaml
+#
+#   singularity exec --nv hyperfind.sif \
+#       python -m hyperfind.training.train_cnn --config configs/cnn.yaml
+#
+#   singularity exec --nv hyperfind.sif \
+#       python -m hyperfind.training.train_resnet3d --config configs/resnet3d.yaml
+#
+# Notes
+# -----
+# • --nv  passes through NVIDIA GPU drivers from the host (required for GPU)
+# • The container carries NO data — bind-mount your BIDS dataset and outputs:
+#     singularity exec --nv \
+#       --bind /scratch/data:/data \
+#       --bind /scratch/runs:/runs \
+#       hyperfind.sif python -m hyperfind.training.train_rf --config /data/configs/rf.yaml
+# • MedicalNet checkpoint (resnet_18_23dataset.pth) lives outside the
+#   container; pass its path in configs/resnet3d.yaml → pretrain.medicalnet_checkpoint
+# • TensorBoard can be launched on the host (no container needed) against
+#   the mounted run_dir.
+
+Bootstrap: docker
+From: nvidia/cuda:12.2.2-cudnn8-runtime-ubuntu22.04
+
+%labels
+    Author          HYPERFIND project
+    Version         1.0.0
+    Description     QC classifier for Hyperfine Swoop 64mT MRI
+
+%environment
+    # Locale
+    export LANG=C.UTF-8
+    export LC_ALL=C.UTF-8
+
+    # CUDA / cuDNN visibility
+    export CUDA_HOME=/usr/local/cuda
+    export PATH=$CUDA_HOME/bin:$PATH
+    export LD_LIBRARY_PATH=$CUDA_HOME/lib64:$LD_LIBRARY_PATH
+
+    # Python
+    export PYTHONUNBUFFERED=1
+    export PYTHONDONTWRITEBYTECODE=1
+
+    # Matplotlib / headless
+    export MPLBACKEND=Agg
+
+%post
+    # ── System update & essential build tools ─────────────────────────────────
+    apt-get update -qq && apt-get install -y --no-install-recommends \
+        python3.11 \
+        python3.11-dev \
+        python3-pip \
+        python3.11-venv \
+        libgomp1 \
+        libglib2.0-0 \
+        libsm6 \
+        libxext6 \
+        libxrender-dev \
+        libgl1-mesa-glx \
+        curl \
+        && apt-get clean \
+        && rm -rf /var/lib/apt/lists/*
+
+    # Symlink python3 → python3.11
+    update-alternatives --install /usr/bin/python3 python3 /usr/bin/python3.11 1
+    update-alternatives --install /usr/bin/python  python  /usr/bin/python3.11 1
+
+    # Upgrade pip
+    python -m pip install --upgrade pip setuptools wheel
+
+    # ── PyTorch (CUDA 12.2 build) ─────────────────────────────────────────────
+    # Pin to the same major version tested during development.
+    # Uses the official PyTorch index to get the CUDA-enabled wheel.
+    pip install --no-cache-dir \
+        torch==2.3.1+cu121 \
+        torchvision==0.18.1+cu121 \
+        --index-url https://download.pytorch.org/whl/cu121
+
+    # ── Scientific Python stack ────────────────────────────────────────────────
+    pip install --no-cache-dir \
+        numpy==1.26.4 \
+        scipy==1.13.1 \
+        scikit-learn==1.5.0 \
+        scikit-image==0.23.2 \
+        pandas==2.2.2 \
+        nibabel==5.2.1 \
+        joblib==1.4.2
+
+    # ── Experiment tracking ────────────────────────────────────────────────────
+    pip install --no-cache-dir \
+        tensorboard==2.17.0 \
+        protobuf==4.25.3
+
+    # ── YAML config ───────────────────────────────────────────────────────────
+    pip install --no-cache-dir \
+        pyyaml==6.0.1
+
+    # ── Testing (keep in image for validation on HPC) ─────────────────────────
+    pip install --no-cache-dir \
+        pytest==8.2.2
+
+    # ── Clean up pip cache ────────────────────────────────────────────────────
+    pip cache purge
+
+    # ── Install the hyperfind package itself ───────────────────────────────────
+    # The package source is bind-mounted at runtime; we install in editable
+    # mode so imports resolve without copying source into the image.
+    # At build time we install a placeholder so the import path exists;
+    # the bind-mount at runtime takes precedence via PYTHONPATH (see %runscript).
+    mkdir -p /opt/hyperfind
+    echo "[project]" > /opt/hyperfind/pyproject.toml
+    echo 'name = "hyperfind"' >> /opt/hyperfind/pyproject.toml
+    echo 'version = "0.0.0"' >> /opt/hyperfind/pyproject.toml
+    mkdir -p /opt/hyperfind/hyperfind
+    touch /opt/hyperfind/hyperfind/__init__.py
+
+%runscript
+    # Default: drop into a Python shell with the package importable
+    exec python "$@"
+
+%help
+    HYPERFIND QC classifier container.
+
+    Usage examples
+    ──────────────
+
+    Random Forest:
+        singularity exec --nv hyperfind.sif \
+            python -m hyperfind.training.train_rf --config configs/rf.yaml
+
+    2D Siamese CNN:
+        singularity exec --nv hyperfind.sif \
+            python -m hyperfind.training.train_cnn --config configs/cnn.yaml
+
+    3D ResNet:
+        singularity exec --nv hyperfind.sif \
+            python -m hyperfind.training.train_resnet3d --config configs/resnet3d.yaml
+
+    Generate synthetic Poor scans:
+        singularity exec --nv hyperfind.sif \
+            python scripts/generate_synthetic.py --config configs/synthetic.yaml
+
+    Run tests:
+        singularity exec hyperfind.sif pytest tests/ -v
+
+    TensorBoard (run on the host, not inside the container):
+        tensorboard --logdir runs/
+
+    GPU check:
+        singularity exec --nv hyperfind.sif python -c \
+            "import torch; print(torch.cuda.is_available(), torch.cuda.get_device_name(0))"
