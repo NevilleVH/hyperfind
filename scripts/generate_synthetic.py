@@ -30,7 +30,7 @@ import pandas as pd
 import yaml
 from torch.utils.tensorboard import SummaryWriter
 
-from hyperfind.data.bids_dataset import BIDSDataset
+from hyperfind.data.swoop_dataset import SwoopDataset as BIDSDataset
 from hyperfind.data.kspace_corruption import CorruptionConfig, generate_synthetic_poor
 from hyperfind.features.iqm import FEATURE_NAMES, extract_iqms
 
