@@ -1,0 +1,43 @@
+# ── HYPERFIND Synthetic Poor Scan Generation ─────────────────────────────────
+
+data:
+  bids_root: /path/to/bids/dataset
+  label_file: /path/to/qc_labels.tsv
+  study_filter: [khula, space]
+
+corruption:
+  # Which motion model to simulate:
+  #   "inter_shot"  — bulk rigid motion between readouts (ghosting/banding)
+  #   "intra_scan"  — continuous drift (blurring)
+  #   "both"        — apply both sequentially
+  corruption_type: both
+
+  # Phase-encode axis (0=x, 1=y) — update once Swoop PE direction confirmed
+  phase_encode_axis: 1
+
+  # Fraction of PE lines affected (0–1). Controls artefact severity.
+  # Start conservative (0.10–0.20); increase if synthetic scans look too mild.
+  corruption_fraction: 0.20
+
+  # Inter-shot only: max rigid shift in voxels
+  max_shift_voxels: 4
+
+  # Inter-shot only: max in-plane rotation in degrees
+  max_rotation_deg: 3.0
+
+  # Intra-scan only: max accumulated phase error in radians
+  # Higher = more blurring. Typical range: 0.5–2.5 rad
+  drift_max_phase_rad: 1.5
+
+  # Number of synthetic Poor volumes to generate per Good source scan
+  # Set to balance classes: n_synthetic = (n_good - n_poor) / n_good
+  n_synthetic: 1
+
+output:
+  synthetic_dir: data/synthetic_poor     # where NIfTIs and label TSV are saved
+  run_dir: runs/synthetic_validation/tb  # TensorBoard IQM overlap logs
+
+# Compute Bhattacharyya coefficient between real and synthetic Poor IQMs
+validate_iqms: true
+
+seed: 42
