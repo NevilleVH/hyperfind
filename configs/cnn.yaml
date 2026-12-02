@@ -1,0 +1,50 @@
+# ── HYPERFIND Model B: Siamese MobileNetV2 + Attention MIL ───────────────────
+
+data:
+  # Root directory containing W1_LF/ and W2_LF/ subdirectories
+  data_root: /data
+
+  # QC label Excel files (one or more paths)
+  label_files:
+    - /data/labels/Khula_QC_labels.xlsx
+    - /data/labels/SPACE_QC_labels.xlsx
+
+  # Column in the Excel files holding the overall QC label
+  qc_col: QC_all_T2
+
+  # Restrict to a subset of datasets; comment out to use both
+  dataset_filter: [khula, space]
+
+  val_frac: 0.15
+  test_frac: 0.15
+
+model:
+  img_size: 224
+  pretrained: true             # use ImageNet weights
+  freeze_backbone: false       # fine-tune the whole network
+  embed_dim: 512               # projection dim before classifier
+  attention_hidden: 128        # attention MLP hidden size
+  dropout: 0.3
+
+loss:
+  use_emd:      true   # ordinal penalty (Good↔Poor > Good↔Borderline)
+  use_focal:    true   # focus training on hard/rare examples
+  # class_weights applied automatically from training set frequencies
+  focal_gamma:  2.0    # 0 = standard cross-entropy; 2 = standard focal
+  emd_weight:   1.0    # relative weight of EMD term
+  focal_weight: 1.0    # relative weight of Focal term
+
+training:
+  n_epochs: 50
+  lr: 1.0e-4
+  weight_decay: 1.0e-4
+  patience: 10                 # early stopping on val balanced accuracy
+  grad_clip: 1.0
+  amp: true                    # automatic mixed precision; set false to debug NaN losses
+
+output:
+  run_dir: runs/cnn_baseline
+  cache_dir: runs/cnn_baseline/vol_cache   # normalised volumes cached here
+
+seed: 42
+num_workers: 4                 # DataLoader workers; reduce if memory-constrained
