@@ -39,7 +39,7 @@ from torch.optim import AdamW
 from torch.optim.lr_scheduler import CosineAnnealingLR
 from torch.utils.tensorboard import SummaryWriter
 
-from hyperfind.data.bids_dataset import BIDSDataset
+from hyperfind.data.swoop_dataset import SwoopDataset as BIDSDataset
 from hyperfind.data.volume_dataset import make_volume_loader
 from hyperfind.models.resnet3d import HyperfindResNet3D
 from hyperfind.training.losses import HyperfindLoss
@@ -160,9 +160,10 @@ def main(cfg: dict):
 
     # ── Dataset ───────────────────────────────────────────────────────────────
     ds = BIDSDataset(
-        bids_root=cfg["data"]["bids_root"],
-        label_file=cfg["data"]["label_file"],
-        study_filter=cfg["data"].get("study_filter"),
+        data_root=cfg["data"]["data_root"],
+        label_files=cfg["data"]["label_files"],
+        qc_col=cfg["data"].get("qc_col", "QC_all_T2"),
+        dataset_filter=cfg["data"].get("dataset_filter"),
     )
     train_df, val_df, test_df = ds.split(
         val_frac=cfg["data"].get("val_frac", 0.15),
