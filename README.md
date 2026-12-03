@@ -7,7 +7,7 @@ Three models of increasing capacity are provided and trained on the same data an
 | Model | Approach | Input |
 |---|---|---|
 | **A** — Random Forest | Hand-crafted image quality metrics (IQMs): SNR, CNR, sharpness, ghosting, entropy, intensity statistics (20 features) | Axial volume |
-| **B** — Siamese MobileNetV2 + attention MIL | Shared ImageNet-pretrained backbone over every slice in all three orientations; an attention layer pools slices into one scan-level prediction and shows which slices drove it | Axial, coronal and sagittal slice bags |
+| **B** — Siamese MobileNetV2 + attention MIL | Shared ImageNet-pretrained backbone over every slice of each orientation's own acquisition; an attention layer per orientation pools slices into one embedding and shows which slices drove it; a fusion head gives the scan-level prediction, and optional per-orientation auxiliary heads are trained on `quality_AXI/COR/SAG_T2` | Native axial, coronal and sagittal slice bags |
 | **C** — 3D ResNet-18 | 3D CNN with anisotropic convolutions for the thick-slice low-field geometry; optional MedicalNet pretraining | Full 3D volume |
 
 All models are trained with a composable loss (ordinal EMD + focal loss + inverse-frequency class weights) so that confusing Good with Poor is penalised more than confusing Good with Unsure.
@@ -114,6 +114,7 @@ python -m hyperfind.training.train_resnet3d --config configs/resnet3d.yaml confi
 - `data.max_scans` keeps about that many scans (never more), chosen **by participant** (all of a child's timepoints stay together) and stratified so rare classes such as Poor remain represented. Remove it to use all data.
 - `output.subdir: local` sends results to e.g. `runs/local/rf_baseline`, so local runs never overwrite full runs.
 - `device` is `auto` (CUDA if available, otherwise CPU), `cpu`, `cuda` or `mps`. Apple's MPS backend is opt-in only because some 3D operations are unreliable there.
+- `loss.main_weight: 0` removes Model B's fusion head so the overall prediction is the worst of the three per-orientation predictions (needs `model.aux_heads: true`); `loss.aux_weight` sets the weight of the per-orientation loss.
 - Model B backpropagates through every slice of a scan at once, so memory use is dominated by `model.img_size`; the local overlay uses 112 px instead of 224. Model C can be shrunk with `--set model.target_shape=[64,64,16] --set model.batch_size=2`.
 
 ### Pretrained weights
@@ -138,6 +139,8 @@ Enable the result in `configs/cnn.yaml` or `configs/resnet3d.yaml` (Models B and
 data:
   synthetic_label_file: data/synthetic_poor/synthetic_labels.tsv
 ```
+
+For Model B a synthetic scan keeps its corrupted axial volume and borrows its source scan's real coronal and sagittal volumes (labels: axial Poor, coronal and sagittal Good).
 
 Synthetic scans are added to the **training set only**, and only those whose *source participant* is in the training split are used: a synthetic scan is a corrupted copy of a real one, so using copies of validation or test children would leak. A configured `synthetic_label_file` that does not exist is an error, not a silent skip.
 
