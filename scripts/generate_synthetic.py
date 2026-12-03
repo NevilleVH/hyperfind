@@ -3,36 +3,41 @@ Offline synthetic Poor scan generation script.
 
 Usage
 -----
-python scripts/generate_synthetic.py --config configs/synthetic.yaml
+python -m scripts.generate_synthetic --config configs/synthetic.yaml   # run from the repo root
 
 What it does
 ------------
-1. Load all Good scans from the BIDS dataset
-2. For each Good scan generate cfg.n_synthetic corrupted copies
+1. Load all Good scans from the Swoop dataset (W1_LF / W2_LF + QC label files)
+2. For each Good scan's axial volume generate cfg.n_synthetic corrupted copies
+   (each source scan gets its own seed, so corruptions differ between scans
+   but are reproducible)
 3. Save them as NIfTIs alongside a label TSV (qc_label = Poor)
 4. Optionally validate: compare IQM distributions of synthetic Poor
    scans against real Poor scans and log the overlap to TensorBoard
 
-The output label TSV can be concatenated with the original label file
-before training.
+To train on the result, set ``data.synthetic_label_file`` in the Model B / C
+config to the TSV.  Only synthetic scans whose source participant is in the
+training split are used (see hyperfind/data/synthetic.py).
 """
 
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import json
 import logging
+import zlib
 from pathlib import Path
 
 import nibabel as nib
 import numpy as np
 import pandas as pd
-import yaml
 from torch.utils.tensorboard import SummaryWriter
 
-from hyperfind.data.swoop_dataset import SwoopDataset as BIDSDataset
+from hyperfind.data.swoop_dataset import SwoopDataset
 from hyperfind.data.kspace_corruption import CorruptionConfig, generate_synthetic_poor
 from hyperfind.features.iqm import FEATURE_NAMES, extract_iqms
+from hyperfind.utils.config import add_config_args, load_config
 
 logging.basicConfig(
     level=logging.INFO,
@@ -77,6 +82,16 @@ def _iqm_overlap(real_poor_iqms: np.ndarray, synth_poor_iqms: np.ndarray) -> dic
     return results
 
 
+def _scan_seed(base_seed: int, scan_name: str) -> int:
+    """
+    Deterministic per-scan seed.  generate_synthetic_poor() re-seeds its RNG on
+    every call, so using the same seed for every scan would give every synthetic
+    Poor scan the *same* shifts/rotations/drift.  Hashing the scan name keeps runs
+    reproducible without depending on scan order or on which subset is loaded.
+    """
+    return (int(base_seed) * 1_000_003 + zlib.crc32(scan_name.encode())) % (2**32)
+
+
 # ── main ─────────────────────────────────────────────────────────────────────
 
 def main(cfg: dict):
@@ -87,10 +102,14 @@ def main(cfg: dict):
     writer = SummaryWriter(log_dir=str(run_dir))
 
     # ── dataset ───────────────────────────────────────────────────────────────
-    ds = BIDSDataset(
-        bids_root=cfg["data"]["bids_root"],
-        label_file=cfg["data"]["label_file"],
-        study_filter=cfg["data"].get("study_filter"),
+    seed = cfg.get("seed", 42)
+    ds = SwoopDataset(
+        data_root=cfg["data"]["data_root"],
+        label_files=cfg["data"]["label_files"],
+        qc_col=cfg["data"].get("qc_col", "QC_all_T2"),
+        dataset_filter=cfg["data"].get("dataset_filter"),
+        max_scans=cfg["data"].get("max_scans"),
+        subset_seed=seed,
     )
 
     good_df = ds.df[ds.df["label"] == 0].reset_index(drop=True)
@@ -108,34 +127,33 @@ def main(cfg: dict):
         max_rotation_deg=cc.get("max_rotation_deg", 3.0),
         drift_max_phase_rad=cc.get("drift_max_phase_rad", 1.5),
         n_synthetic=cc.get("n_synthetic", 1),
-        seed=cfg.get("seed", 42),
+        seed=seed,
     )
     logger.info("Corruption config: %s", corruption_cfg)
 
     # ── generate ──────────────────────────────────────────────────────────────
     new_rows = []
     for idx, row in good_df.iterrows():
-        img = nib.load(row["scan_path"])
-        source_id = f"sub-{row['participant_id']}"
-        if row.get("session_id"):
-            source_id += f"_ses-{row['session_id']}"
+        img = nib.load(row["axi_path"])
+        source_id = row["scan_name"]            # unique per scan, e.g. 191_11173897_3M
 
         saved_paths = generate_synthetic_poor(
             source_img=img,
-            cfg=corruption_cfg,
+            cfg=dataclasses.replace(corruption_cfg, seed=_scan_seed(seed, source_id)),
             output_dir=out_dir,
             source_id=source_id,
         )
 
         for path in saved_paths:
             new_rows.append({
+                "scan_name":      path.name.removesuffix(".nii.gz"),   # unique
                 "participant_id": row["participant_id"],
-                "session_id":     row.get("session_id", ""),
-                "scan_path":      str(path),
+                "study_id":       row["study_id"],
+                "timepoint":      row["timepoint"],
+                "dataset":        row["dataset"],
                 "qc_label":       "Poor",
-                "study":          row.get("study", "synthetic"),
-                "age_months":     row.get("age_months", ""),
-                "source_scan":    str(row["scan_path"]),
+                "axi_path":       str(path),
+                "source_scan":    source_id,
             })
 
         if (idx + 1) % 10 == 0:
@@ -146,10 +164,7 @@ def main(cfg: dict):
     # Save label TSV
     synth_df = pd.DataFrame(new_rows)
     label_tsv = out_dir / "synthetic_labels.tsv"
-    synth_df[["participant_id", "session_id", "qc_label", "study",
-              "age_months", "scan_path", "source_scan"]].to_csv(
-        label_tsv, sep="\t", index=False
-    )
+    synth_df.to_csv(label_tsv, sep="\t", index=False)
     logger.info("Synthetic label TSV saved to: %s", label_tsv)
 
     # ── IQM validation ────────────────────────────────────────────────────────
@@ -160,10 +175,10 @@ def main(cfg: dict):
             feats = []
             for _, row in rows_df.iterrows():
                 try:
-                    arr = nib.load(row["scan_path"]).get_fdata(dtype=np.float32)
+                    arr = nib.load(row["axi_path"]).get_fdata(dtype=np.float32)
                     feats.append(extract_iqms(arr))
                 except Exception as e:
-                    logger.warning("IQM extraction failed for %s: %s", row["scan_path"], e)
+                    logger.warning("IQM extraction failed for %s: %s", row["axi_path"], e)
             return np.vstack(feats) if feats else np.empty((0, len(FEATURE_NAMES)))
 
         real_poor_iqms  = _iqms_for_rows(poor_df)
@@ -201,15 +216,13 @@ def main(cfg: dict):
     writer.close()
     logger.info("Done. Synthetic scans saved to: %s", out_dir)
     logger.info(
-        "To use in training, concatenate %s with your original label file.",
+        "To use in training, set data.synthetic_label_file: %s in the Model B/C config.",
         label_tsv,
     )
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Generate synthetic Poor scans")
-    parser.add_argument("--config", required=True)
+    add_config_args(parser)
     args = parser.parse_args()
-    with open(args.config) as f:
-        cfg = yaml.safe_load(f)
-    main(cfg)
+    main(load_config(args.config, args.overrides))

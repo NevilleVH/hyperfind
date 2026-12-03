@@ -145,7 +145,7 @@ From: nvidia/cuda:12.2.2-cudnn8-runtime-ubuntu22.04
 
     Generate synthetic Poor scans:
         singularity exec --nv hyperfind.sif \
-            python scripts/generate_synthetic.py --config configs/synthetic.yaml
+            python -m scripts.generate_synthetic --config configs/synthetic.yaml
 
     Run tests:
         singularity exec hyperfind.sif python -m pytest tests/ -v

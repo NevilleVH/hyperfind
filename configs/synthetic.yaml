@@ -1,9 +1,19 @@
 # ── HYPERFIND Synthetic Poor Scan Generation ─────────────────────────────────
 
 data:
-  bids_root: /path/to/bids/dataset
-  label_file: /path/to/qc_labels.tsv
-  study_filter: [khula, space]
+  # Root directory containing W1_LF/ and W2_LF/ subdirectories
+  data_root: /data
+
+  # QC label Excel files (same as the model configs)
+  label_files:
+    - /data/labels/Khula_QC_labels.xlsx
+    - /data/labels/SPACE_QC_labels.xlsx
+
+  qc_col: QC_all_T2
+  dataset_filter: [khula, space]
+
+  # Optional: only corrupt a subset of Good scans (handy for a quick local test)
+  # max_scans: 40
 
 corruption:
   # Which motion model to simulate:
