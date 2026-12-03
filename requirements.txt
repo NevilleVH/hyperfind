@@ -18,6 +18,7 @@ pyyaml>=6.0
 
 # IQM feature extraction
 antspyx>=0.4.0        # ANTs registration/stats (optional, for advanced IQMs)
+scikit-image>=0.22
 
 # Utilities
 tqdm>=4.66.0
