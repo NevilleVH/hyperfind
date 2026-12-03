@@ -223,3 +223,50 @@ def test_one_training_step_with_aux_heads_updates_all_orientation_heads(swoop):
                     torch.device("cpu"), aux_criteria=_criteria(), aux_weight=0.5)
     assert np.isfinite(res["loss"]) and res["aux_loss"] > 0 and res["ori_preds"].shape == (3, 3)
     assert any(not torch.equal(before[k], v) for k, v in m.aux_heads.state_dict().items())
+
+
+# ── fusion head off (main_weight = 0) ─────────────────────────────────────────
+
+def test_fusion_head_off_returns_no_fused_logits_and_has_no_head():
+    m = SiameseMILCNN(pretrained=False, aux_heads=True, fusion_head=False,
+                      embed_dim=16, attention_hidden=8).eval()
+    assert not hasattr(m, "head")
+    logits, attn, aux = m(*_bags(), return_aux=True)
+    assert logits is None and aux.shape == (3, 3)
+    with pytest.raises(ValueError, match="return_aux"):
+        m(*_bags())
+    cls, _ = m.predict(*_bags())
+    assert cls == int(aux.argmax(dim=1).max())
+
+
+def test_fusion_head_off_needs_aux_heads():
+    with pytest.raises(ValueError, match="aux_heads"):
+        SiameseMILCNN(pretrained=False, fusion_head=False)
+
+
+def test_training_step_without_fusion_head(swoop):
+    from hyperfind.data.slice_dataset import make_loader
+    from hyperfind.training.train_cnn import run_epoch
+    loader = make_loader(SliceBagDataset(swoop, img_size=32), num_workers=0, pin_memory=False)
+    m = SiameseMILCNN(pretrained=False, aux_heads=True, fusion_head=False,
+                      embed_dim=16, attention_hidden=8)
+    opt = torch.optim.AdamW(m.parameters(), lr=1e-3)
+    res = run_epoch(m, loader, HyperfindLoss(use_emd=True, use_focal=False), opt,
+                    torch.device("cpu"), aux_criteria=_criteria(), aux_weight=1.0, main_weight=0.0)
+    assert np.isfinite(res["loss"]) and res["main_loss"] == 0.0
+    # the overall prediction equals the worst-of of the per-orientation predictions
+    np.testing.assert_array_equal(res["preds"], res["ori_preds"].max(axis=1))
+
+
+def test_scans_without_orientation_labels_are_skipped_without_fusion_head(swoop):
+    from hyperfind.data.slice_dataset import make_loader
+    from hyperfind.training.train_cnn import run_epoch
+    for o in ("axi", "cor", "sag"):
+        swoop.df[f"label_{o}"] = IGNORE_LABEL
+    loader = make_loader(SliceBagDataset(swoop, img_size=32), num_workers=0, pin_memory=False)
+    m = SiameseMILCNN(pretrained=False, aux_heads=True, fusion_head=False,
+                      embed_dim=16, attention_hidden=8)
+    res = run_epoch(m, loader, HyperfindLoss(use_emd=True, use_focal=False),
+                    torch.optim.AdamW(m.parameters()), torch.device("cpu"),
+                    aux_criteria=_criteria(), aux_weight=1.0, main_weight=0.0)
+    assert len(res["labels"]) == 0

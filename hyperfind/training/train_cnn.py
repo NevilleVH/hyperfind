@@ -99,6 +99,7 @@ def run_epoch(
     scaler: GradScaler | None = None,
     aux_criteria: dict[str, HyperfindLoss] | None = None,
     aux_weight: float = 0.0,
+    main_weight: float = 1.0,
 ) -> dict:
     """
     Run one full epoch.  If optimiser is None, runs in eval mode.
@@ -110,6 +111,10 @@ def run_epoch(
     aux_criteria, aux_weight
         Per-orientation criteria and the weight of their mean in the total
         loss.  Only used when the model has auxiliary heads.
+    main_weight
+        Weight of the fused-head loss.  Without a fusion head (model built with
+        ``fusion_head=False``) only the auxiliary loss is used and ``preds`` is the
+        worst of the three per-orientation predictions.
 
     Returns
     -------
@@ -124,7 +129,7 @@ def run_epoch(
     use_aux = model.use_aux_heads and aux_criteria is not None
 
     total = main_total = aux_total = 0.0
-    n_aux = 0
+    n_aux = n_skipped = 0
     all_labels, all_preds, all_ori_labels, all_ori_preds = [], [], [], []
 
     for batch in loader:
@@ -142,14 +147,21 @@ def run_epoch(
                 else:
                     logits, _ = model(axial, coronal, sagittal)   # (3,)
                     aux = None
-                main_loss = criterion(logits.unsqueeze(0), label)
-                loss = main_loss
+                if logits is not None:
+                    main_loss = criterion(logits.unsqueeze(0), label)
+                    loss = main_weight * main_loss
+                else:                                   # no fusion head
+                    main_loss, loss = None, None
                 if aux is not None:
                     a_loss = aux_orientation_loss(aux.float(), ori_lab, aux_criteria)
                     if a_loss is not None:
-                        loss = main_loss + aux_weight * a_loss
+                        loss = aux_weight * a_loss if loss is None else loss + aux_weight * a_loss
                         aux_total += a_loss.item()
                         n_aux += 1
+                if loss is None:
+                    # scan has no per-orientation labels and there is no fusion head
+                    n_skipped += 1
+                    continue
 
         if training:
             optimiser.zero_grad()
@@ -165,14 +177,19 @@ def run_epoch(
                 optimiser.step()
 
         total += loss.item()
-        main_total += main_loss.item()
+        main_total += main_loss.item() if main_loss is not None else 0.0
         all_labels.append(label.item())
-        all_preds.append(logits.argmax().item())
+        all_preds.append(
+            logits.argmax().item() if logits is not None
+            else int(aux.argmax(dim=1).max().item())          # worst of the three planes
+        )
         all_ori_labels.append(ori_lab.cpu().numpy())
         if aux is not None:
             all_ori_preds.append(aux.argmax(dim=1).cpu().numpy())
 
-    n = max(len(loader), 1)
+    if n_skipped:
+        logger.warning("Skipped %d scan(s) with no per-orientation labels (no fusion head).", n_skipped)
+    n = max(len(all_labels), 1)
     return {
         "loss": total / n,
         "main_loss": main_total / n,
@@ -217,9 +234,11 @@ def evaluate(
     epoch: int,
     aux_criteria: dict[str, HyperfindLoss] | None = None,
     aux_weight: float = 0.0,
+    main_weight: float = 1.0,
 ) -> dict:
     res = run_epoch(model, loader, criterion, None, device,
-                    aux_criteria=aux_criteria, aux_weight=aux_weight)
+                    aux_criteria=aux_criteria, aux_weight=aux_weight,
+                    main_weight=main_weight)
     loss, labels, preds = res["loss"], res["labels"], res["preds"]
 
     bacc  = balanced_accuracy_score(labels, preds)
@@ -322,6 +341,14 @@ def main(cfg: dict):
 
     # ── model ─────────────────────────────────────────────────────────────────
     model_cfg = cfg.get("model", {})
+    main_weight = float(cfg.get("loss", {}).get("main_weight", 1.0))
+    if main_weight < 0:
+        raise ValueError("loss.main_weight must be >= 0")
+    if main_weight == 0 and not model_cfg.get("aux_heads", False):
+        raise ValueError(
+            "loss.main_weight=0 turns the fusion head off, so the overall prediction "
+            "is the worst of the per-orientation outputs; this needs model.aux_heads: true."
+        )
     model = SiameseMILCNN(
         pretrained=model_cfg.get("pretrained", True),
         freeze_backbone=model_cfg.get("freeze_backbone", False),
@@ -329,7 +356,10 @@ def main(cfg: dict):
         attention_hidden=model_cfg.get("attention_hidden", 128),
         dropout=model_cfg.get("dropout", 0.3),
         aux_heads=model_cfg.get("aux_heads", False),
+        fusion_head=main_weight > 0,
     ).to(device)
+    logger.info("Overall prediction: %s",
+                "fused head" if main_weight > 0 else "worst of per-orientation heads (fusion head off)")
 
     logger.info("Trainable parameters: %s", f"{model.n_trainable_params():,}")
 
@@ -377,7 +407,7 @@ def main(cfg: dict):
             model, train_loader, criterion, optimiser, device,
             grad_clip=train_cfg.get("grad_clip", 1.0),
             scaler=scaler,
-            aux_criteria=aux_criteria, aux_weight=aux_weight,
+            aux_criteria=aux_criteria, aux_weight=aux_weight, main_weight=main_weight,
         )
         tr_loss, tr_labels, tr_preds = tr["loss"], tr["labels"], tr["preds"]
         scheduler.step()
@@ -392,7 +422,8 @@ def main(cfg: dict):
         )
 
         val_metrics = evaluate(model, val_loader, criterion, device, "val", writer, epoch,
-                                aux_criteria=aux_criteria, aux_weight=aux_weight)
+                                aux_criteria=aux_criteria, aux_weight=aux_weight,
+                                main_weight=main_weight)
 
         # Early stopping on validation balanced accuracy
         if val_metrics["balanced_accuracy"] > best_bacc:
@@ -418,7 +449,8 @@ def main(cfg: dict):
     model.load_state_dict(ckpt["model_state"])
 
     test_metrics = evaluate(model, test_loader, criterion, device, "test", writer, epoch,
-                                 aux_criteria=aux_criteria, aux_weight=aux_weight)
+                                 aux_criteria=aux_criteria, aux_weight=aux_weight,
+                                 main_weight=main_weight)
 
     results = {
         "best_val_balanced_accuracy": best_bacc,

@@ -46,6 +46,8 @@ loss:
   focal_gamma:  2.0    # 0 = standard cross-entropy; 2 = standard focal
   emd_weight:   1.0    # relative weight of EMD term
   focal_weight: 1.0    # relative weight of Focal term
+  main_weight:  1.0    # weight of the fused-head loss; 0 removes the fusion head, and the overall
+                       # prediction becomes the worst of the per-orientation heads (needs aux_heads)
   aux_weight:   0.5    # weight of the mean per-orientation loss (needs model.aux_heads)
 
 training:
