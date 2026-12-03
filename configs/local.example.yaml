@@ -49,5 +49,5 @@ output:
 
 # Tips for slow machines:
 #   - Model B downloads ImageNet weights on first use; to skip: --set model.pretrained=false
-#   - Model C is the heaviest; shrink it with --set model.target_shape=[64,64,16] --set model.batch_size=2
+#   - Model C is the heaviest; shrink it with --set model.target_shape=[64,64,48] --set model.batch_size=2
 #     and skip MedicalNet with --set pretrain.medicalnet_checkpoint=null

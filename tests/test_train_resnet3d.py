@@ -124,7 +124,7 @@ def _cfg(tmp_path, mode, root, xl):
     return {
         "data": {"data_root": str(root), "label_files": [str(xl)], "qc_col": "QC_all_T2",
                  "val_frac": 0.2, "test_frac": 0.2, "cache_dir": str(tmp_path / "cache"), "num_workers": 0},
-        "model": {"target_shape": [16, 16, 4], "batch_size": 2, "base_channels": 8, "plane_embedding": mode},
+        "model": {"target_shape": [16, 16, 8], "batch_size": 2, "base_channels": 8, "plane_embedding": mode},
         "loss": {}, "pretrain": {},
         "training": {"n_epochs": 2, "patience": 5, "amp": False},
         "output": {"run_dir": str(tmp_path / f"run_{mode}")},
@@ -141,7 +141,7 @@ def test_train_resnet3d_end_to_end(tmp_path, mode):
     assert (run / "best_model.pt").is_file()
     model = HyperfindResNet3D.load(run / "best_model.pt", base_channels=8, plane_embedding=mode)
     assert model.plane_embedding == mode
-    assert len(list((tmp_path / "cache").glob("*_16x16x4.npy"))) == 14 * 3     # one per scan and plane
+    assert len(list((tmp_path / "cache").glob("*_16x16x8_fit.npy"))) == 14 * 3     # one per scan and plane
 
 
 def test_unknown_plane_embedding_in_config_is_rejected(tmp_path):
