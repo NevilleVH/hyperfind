@@ -19,16 +19,36 @@ datasets with a standard 3D ResNet-18 (stem kernel 7×7×7).  The stem weight
 tensor is resized along the z-dimension to match the 7×7×3 kernel using
 linear interpolation so that all other layers load exactly.
 
+Planes
+------
+One scan has three acquisitions (axial, coronal, sagittal).  Each is put in the
+same layout (in-plane axes first, thin through-plane axis last) and passed through
+the *same* trunk; every plane has its own linear head.  The trunk is told which
+plane it is looking at according to ``plane_embedding``:
+
+  none     the trunk is plane-blind (only the heads differ per plane)
+  channel  the plane is a one-hot, appended as extra constant input channels
+  pooled   a learned per-plane vector is added to the pooled features
+
+# TODO(film): add ``plane_embedding="film"``: a per-plane scale and shift for every
+# channel after each residual stage (layer1..layer4), i.e. ``x = x * (1 + gamma[p]) +
+# beta[p])`` with ``gamma, beta`` from ``nn.Embedding(num_planes, 2 * C)`` zero-initialised
+# so it starts as the identity.  It adds only 2 * 3 * (64+128+256+512) = 5,760
+# parameters but lets the whole trunk behave differently per plane, so it is the
+# option most able to learn plane-specific shortcuts.  Add it to PLANE_EMBEDDINGS and
+# apply it in forward() after each ``self.layerN``; include "film." in the frozen-backbone
+# exemption in ``_freeze_backbone``.
+
 Usage
 -----
     from hyperfind.models.resnet3d import HyperfindResNet3D
 
-    model = HyperfindResNet3D(num_classes=3)
+    model = HyperfindResNet3D(num_classes=3, plane_embedding="pooled")
     model.load_medicalnet_weights("pretrained/resnet_18_23dataset.pth")
 
-    # Training
-    logits = model(volume_tensor)   # (B, 3)
-    probs  = model.predict(volume_tensor)  # (B,) int64
+    # x: (N, 1, H, W, D) volumes, plane: (N,) plane index (0=axi, 1=cor, 2=sag)
+    logits = model(x, plane)               # (N, 3)
+    preds  = model.predict(x, plane)       # (N,) int64
 
 Reference
 ---------
@@ -47,6 +67,8 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 logger = logging.getLogger(__name__)
+
+PLANE_EMBEDDINGS = ("none", "channel", "pooled")   # TODO(film): see module docstring
 
 
 # ── Building blocks ───────────────────────────────────────────────────────────
@@ -92,6 +114,19 @@ class BasicBlock3D(nn.Module):
         return out
 
 
+class PlaneHeads(nn.Module):
+    """One linear classifier per plane; ``forward`` picks each sample's head by its plane."""
+
+    def __init__(self, in_features: int, num_classes: int, num_planes: int):
+        super().__init__()
+        self.weight = nn.Parameter(torch.empty(num_planes, num_classes, in_features))
+        self.bias = nn.Parameter(torch.zeros(num_planes, num_classes))
+        nn.init.trunc_normal_(self.weight, std=0.02)
+
+    def forward(self, x: torch.Tensor, plane: torch.Tensor) -> torch.Tensor:
+        return torch.einsum("bf,bcf->bc", x, self.weight[plane]) + self.bias[plane]
+
+
 # ── Main model ────────────────────────────────────────────────────────────────
 
 class HyperfindResNet3D(nn.Module):
@@ -111,8 +146,12 @@ class HyperfindResNet3D(nn.Module):
     dropout : float
         Dropout probability before the final classifier.
     freeze_backbone : bool
-        If True, freeze all layers except the final classifier head.
-        Useful for linear probing when pretrained weights are loaded.
+        If True, freeze all layers except the plane heads (and the pooled plane
+        embedding, if used).  Useful for linear probing with pretrained weights.
+    plane_embedding : "none" | "channel" | "pooled"
+        How the trunk is told which plane it sees (module docstring).
+    num_planes : int
+        Number of planes (3: axial, coronal, sagittal).
     """
 
     def __init__(
@@ -122,17 +161,27 @@ class HyperfindResNet3D(nn.Module):
         base_channels: int = 64,
         dropout: float = 0.4,
         freeze_backbone: bool = False,
+        plane_embedding: str = "none",
+        num_planes: int = 3,
     ):
         super().__init__()
+        if plane_embedding not in PLANE_EMBEDDINGS:
+            hint = " (FiLM is not implemented yet)" if plane_embedding == "film" else ""
+            raise ValueError(
+                f"plane_embedding must be one of {PLANE_EMBEDDINGS}, got {plane_embedding!r}{hint}"
+            )
         self.num_classes = num_classes
         self.stem_kernel_z = stem_kernel_z
+        self.plane_embedding = plane_embedding
+        self.num_planes = num_planes
 
         # ── Stem ──────────────────────────────────────────────────────────────
         # 7×7 in-plane, stem_kernel_z through-plane
         # padding = (3, 3, stem_kernel_z // 2) keeps spatial dims after stride=2
         stem_pad_z = stem_kernel_z // 2
+        stem_in = 1 + (num_planes if plane_embedding == "channel" else 0)
         self.conv1 = nn.Conv3d(
-            1, base_channels,
+            stem_in, base_channels,
             kernel_size=(7, 7, stem_kernel_z),
             stride=(2, 2, 1),          # don't stride through-plane aggressively
             padding=(3, 3, stem_pad_z),
@@ -151,9 +200,17 @@ class HyperfindResNet3D(nn.Module):
         # ── Head ──────────────────────────────────────────────────────────
         self.avgpool = nn.AdaptiveAvgPool3d(1)
         self.dropout = nn.Dropout(p=dropout)
-        self.fc      = nn.Linear(base_channels * 8, num_classes)
+        feat_dim     = base_channels * 8
+        self.fc      = PlaneHeads(feat_dim, num_classes, num_planes)
+        if plane_embedding == "pooled":
+            self.plane_embed = nn.Embedding(num_planes, feat_dim)
+            nn.init.zeros_(self.plane_embed.weight)       # starts as no-op
 
         self._init_weights()
+        if plane_embedding == "channel":
+            # plane channels start with no effect, so pretrained image filters are unchanged
+            with torch.no_grad():
+                self.conv1.weight[:, 1:] = 0.0
 
         if freeze_backbone:
             self._freeze_backbone()
@@ -192,9 +249,9 @@ class HyperfindResNet3D(nn.Module):
 
     def _freeze_backbone(self):
         for name, param in self.named_parameters():
-            if not name.startswith("fc."):
+            if not name.startswith(("fc.", "plane_embed.")):
                 param.requires_grad = False
-        logger.info("Backbone frozen; only classifier head will be trained.")
+        logger.info("Backbone frozen; only the plane heads (and plane embedding) will be trained.")
 
     # ── public helpers ────────────────────────────────────────────────────────
 
@@ -206,17 +263,24 @@ class HyperfindResNet3D(nn.Module):
 
     # ── forward ───────────────────────────────────────────────────────────────
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
+    def forward(self, x: torch.Tensor, plane: torch.Tensor) -> torch.Tensor:
         """
         Parameters
         ----------
-        x : (B, 1, H, W, D) float32
-            Single-channel 3D volume, intensity-normalised to [0, 1].
+        x : (N, 1, H, W, D) float32
+            Single-channel 3D volume, intensity-normalised to [0, 1], with the thin
+            through-plane axis last.
+        plane : (N,) int64
+            Plane of each volume (0=axial, 1=coronal, 2=sagittal).
 
         Returns
         -------
-        logits : (B, num_classes) float32
+        logits : (N, num_classes) float32, from the head of each sample's plane
         """
+        if self.plane_embedding == "channel":
+            onehot = F.one_hot(plane, self.num_planes).to(x.dtype)            # (N, P)
+            onehot = onehot[:, :, None, None, None].expand(-1, -1, *x.shape[2:])
+            x = torch.cat([x, onehot], dim=1)
         x = self.pool(self.relu(self.bn1(self.conv1(x))))
         x = self.layer1(x)
         x = self.layer2(x)
@@ -224,13 +288,15 @@ class HyperfindResNet3D(nn.Module):
         x = self.layer4(x)
         x = self.avgpool(x)
         x = torch.flatten(x, 1)
+        if self.plane_embedding == "pooled":
+            x = x + self.plane_embed(plane)
         x = self.dropout(x)
-        return self.fc(x)
+        return self.fc(x, plane)
 
     @torch.no_grad()
-    def predict(self, x: torch.Tensor) -> torch.Tensor:
-        """Return argmax class label (B,)."""
-        return self.forward(x).argmax(dim=1)
+    def predict(self, x: torch.Tensor, plane: torch.Tensor) -> torch.Tensor:
+        """Return argmax class label (N,)."""
+        return self.forward(x, plane).argmax(dim=1)
 
     # ── MedicalNet weight loading ─────────────────────────────────────────────
 
@@ -292,6 +358,13 @@ class HyperfindResNet3D(nn.Module):
                 "Stem conv1 weight resized from (64,1,7,7,7) → (64,1,7,7,%d)",
                 out_z,
             )
+
+        # The "channel" embedding adds stem input channels MedicalNet does not have:
+        # give them zero weights so the pretrained filters behave as before.
+        if stem_key in cleaned and cleaned[stem_key].shape[1] < self.conv1.weight.shape[1]:
+            w = cleaned[stem_key]
+            extra = self.conv1.weight.shape[1] - w.shape[1]
+            cleaned[stem_key] = torch.cat([w, w.new_zeros(w.shape[0], extra, *w.shape[2:])], dim=1)
 
         # Drop FC layer (different output size)
         for fc_key in ("fc.weight", "fc.bias"):

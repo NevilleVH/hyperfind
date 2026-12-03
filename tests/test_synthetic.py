@@ -13,7 +13,7 @@ nib = pytest.importorskip("nibabel")
 
 from hyperfind.data.slice_dataset import SliceBagDataset
 from hyperfind.data.swoop_dataset import SwoopDataset
-from hyperfind.data.synthetic import axial_visible_rows, load_synthetic_rows
+from hyperfind.data.synthetic import load_synthetic_rows
 from hyperfind.data.volume_dataset import VolumeDataset
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -264,13 +264,14 @@ def test_synthetic_rows_work_with_both_dataset_classes(dataset_dir, tmp_path):
     synth = load_synthetic_rows(out / "synthetic_labels.tsv", train_participants=train.df["participant_id"].unique())
     assert len(synth) > 0
 
-    # Model C: only rows whose axial plane is corrupted
-    c_rows = axial_visible_rows(synth)
-    assert 0 < len(c_rows) < len(synth) and (c_rows["corrupted_orientation"] == "axi").all()
-    combined_c = pd.concat([train.df, c_rows], ignore_index=True)
+    # Model C: synthetic rows are ordinary rows; the corrupted plane carries the Poor label
+    combined_c = pd.concat([train.df, synth], ignore_index=True)
     vds = VolumeDataset(combined_c, target_shape=(8, 8, 4), cache_dir=tmp_path / "vc")
-    item = vds[len(combined_c) - 1]
-    assert item["volume"].shape == (1, 8, 8, 4) and int(item["label"]) == 2
+    for i in range(n_real, len(combined_c)):
+        item = vds[i]
+        ori = combined_c.loc[i, "corrupted_orientation"]
+        assert item["volume"].shape == (3, 1, 8, 8, 4) and int(item["label"]) == 2
+        assert item["plane_labels"].tolist() == [2 if o == ori else 0 for o in ("axi", "cor", "sag")]
 
     # Model B: synthetic rows are ordinary rows, no special handling
     train.df = pd.concat([train.df, synth], ignore_index=True)
@@ -300,9 +301,3 @@ def test_cache_is_shared_between_a_synthetic_row_and_its_source(dataset_dir, tmp
     n_after_source = len(list(cache.iterdir()))                     # 3 planes
     sds[len(ds.df) - 1]                                             # synthetic: only the axial file is new
     assert n_after_source == 3 and len(list(cache.iterdir())) == 4
-
-
-def test_axial_visible_rows_keeps_old_format_rows():
-    df = pd.DataFrame({"label": [2, 2, 2], "label_axi": [-1, 2, 0]})
-    assert axial_visible_rows(df)["label_axi"].tolist() == [-1, 2]
-    assert len(axial_visible_rows(pd.DataFrame({"label": [2]}))) == 1
