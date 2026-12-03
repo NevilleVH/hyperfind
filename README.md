@@ -1,0 +1,236 @@
+# HYPERFIND
+
+Automated quality control (QC) of low-field (64 mT) paediatric brain MRI acquired on the Hyperfine Swoop. HYPERFIND classifies each T2-weighted scan as **Good**, **Unsure** or **Poor**, matching the manual QC labels assigned by trained raters, so that large low-field datasets can be screened without reviewing every scan by eye.
+
+Three models of increasing capacity are provided and trained on the same data and the same participant-level splits, so they can be compared directly:
+
+| Model | Approach | Input |
+|---|---|---|
+| **A** — Random Forest | Hand-crafted image quality metrics (IQMs): SNR, CNR, sharpness, ghosting, entropy, intensity statistics (20 features) | Axial volume |
+| **B** — Siamese MobileNetV2 + attention MIL | Shared ImageNet-pretrained backbone over every slice in all three orientations; an attention layer pools slices into one scan-level prediction and shows which slices drove it | Axial, coronal and sagittal slice bags |
+| **C** — 3D ResNet-18 | 3D CNN with anisotropic convolutions for the thick-slice low-field geometry; optional MedicalNet pretraining | Full 3D volume |
+
+All models are trained with a composable loss (ordinal EMD + focal loss + inverse-frequency class weights) so that confusing Good with Poor is penalised more than confusing Good with Unsure.
+
+## Data
+
+HYPERFIND expects the data in the flat layout below:
+
+```
+<data_root>/
+├── W1_LF/                      # Khula
+│   ├── 191_11173897_3M/        # {study_id}_{participant_id}_{timepoint}
+│   │   ├── *AXI*.nii.gz
+│   │   ├── *SAG*.nii.gz
+│   │   └── *COR*.nii.gz
+│   └── ...
+├── W2_LF/                      # SPACE
+│   ├── 582_10001210_T2/
+│   └── ...
+└── labels/
+    ├── Khula_QC_labels.xlsx
+    └── SPACE_QC_labels.xlsx
+```
+
+- Orientations are found by matching `AXI`, `SAG` and `COR` in the NIfTI file names. Scans missing an orientation are skipped (logged).
+- Timepoints are `<n>M` (months) for Khula and `T<n>` (visit) for SPACE.
+- The label files are joined to scan folders on the `scan_name` column. The overall label is read from `QC_all_T2` (`passed` / `unsure` / `failed`). Per-orientation quality (`quality_AXI_T2`, …) and a free-text `artefact_type` column (e.g. `COR_T2: motion (unsure)`) are also present.
+
+| Raw label | Class | Name |
+|---|---|---|
+| `passed` (also `good`) | 0 | Good |
+| `unsure` (also `borderline`) | 1 | Unsure / Borderline |
+| `failed` (also `poor`) | 2 | Poor |
+
+**Splits are made at participant level**, stratified by label, so a child's scans from different timepoints always land in the same split (no timepoint leakage between train, validation and test).
+
+## Installation
+
+```bash
+git clone https://github.com/NevilleVH/hyperfind.git
+cd hyperfind
+python -m venv venv && source venv/bin/activate
+pip install -r requirements.txt
+pip install -e .          # optional; tests and `python -m` also work from the repo root
+```
+
+Python 3.10 or newer. A CUDA GPU is strongly recommended for Models B and C (Model A runs on CPU).
+
+## Configuration
+
+Every run is driven by a YAML file in `configs/`. Set the paths in the `data:` section for your machine:
+
+```yaml
+data:
+  data_root: /data
+  label_files:
+    - /data/labels/Khula_QC_labels.xlsx
+    - /data/labels/SPACE_QC_labels.xlsx
+  qc_col: QC_all_T2
+  dataset_filter: [khula, space]     # restrict to one cohort, or remove to use both
+```
+
+## Training
+
+Run all commands from the repository root.
+
+```bash
+# Model A — Random Forest on IQMs
+python -m hyperfind.training.train_rf --config configs/rf.yaml
+
+# Model B — Siamese MobileNetV2 + attention MIL
+python -m hyperfind.training.train_cnn --config configs/cnn.yaml
+
+# Model C — 3D ResNet-18
+python -m hyperfind.training.train_resnet3d --config configs/resnet3d.yaml
+```
+
+Each run writes to its `run_dir` (e.g. `runs/rf_baseline/`): the best checkpoint, `results.json` (balanced accuracy, quadratic kappa, per-class F1, confusion matrix) and TensorBoard logs.
+
+```bash
+tensorboard --logdir runs/
+```
+
+Notes:
+
+- Mixed precision (AMP) is on by default on CUDA; set `training.amp: false` in the config to debug NaN losses.
+- Models are selected by validation balanced accuracy, with early stopping.
+- IQMs (Model A) and normalised volumes (Model B) are cached under `cache_dir`, so only the first run pays the extraction cost. Blank or non-finite scans are excluded from Model A and logged.
+
+### Running locally on a small subset
+
+For development or a quick check on a laptop, layer `configs/local.example.yaml` on top of any model config:
+
+```bash
+cp configs/local.example.yaml configs/local.yaml      # set your data paths; the file is gitignored
+
+python -m hyperfind.training.train_rf       --config configs/rf.yaml       configs/local.yaml
+python -m hyperfind.training.train_cnn      --config configs/cnn.yaml      configs/local.yaml
+python -m hyperfind.training.train_resnet3d --config configs/resnet3d.yaml configs/local.yaml
+```
+
+- `--config` accepts several YAML files, merged left to right (later files win).
+- `--set key=value` overrides a single value without editing any file and can be repeated, e.g. `--set data.max_scans=60 --set training.n_epochs=1 --set data.dataset_filter=[khula]`.
+- `data.max_scans` keeps about that many scans (never more), chosen **by participant** (all of a child's timepoints stay together) and stratified so rare classes such as Poor remain represented. Remove it to use all data.
+- `output.subdir: local` sends results to e.g. `runs/local/rf_baseline`, so local runs never overwrite full runs.
+- `device` is `auto` (CUDA if available, otherwise CPU), `cpu`, `cuda` or `mps`. Apple's MPS backend is opt-in only because some 3D operations are unreliable there.
+- Model B backpropagates through every slice of a scan at once, so memory use is dominated by `model.img_size`; the local overlay uses 112 px instead of 224. Model C can be shrunk with `--set model.target_shape=[64,64,16] --set model.batch_size=2`.
+
+### Pretrained weights
+
+| Model | Weights | How to get them |
+|---|---|---|
+| A | none | — |
+| B | torchvision `MobileNet_V2_Weights.IMAGENET1K_V1` | Downloaded automatically on first run to `~/.cache/torch/hub/checkpoints/`. On clusters without internet on compute nodes, run once on a login node or point `TORCH_HOME` at a pre-populated directory. |
+| C | [MedicalNet ResNet-18](https://huggingface.co/TencentMedicalNet/MedicalNet-Resnet18) (`resnet_18_23dataset.pth`, ~100 MB) | Download manually to `pretrained/resnet_18_23dataset.pth`, or change `pretrain.medicalnet_checkpoint` in `configs/resnet3d.yaml`. Leave it blank to train from random initialisation. |
+
+### Synthetic Poor scans
+
+Poor scans are rare. `scripts/generate_synthetic.py` creates extra Poor training examples by corrupting the axial volume of Good scans in k-space (inter-shot rigid motion → ghosting/banding, intra-scan drift → blurring) and writes the NIfTIs plus a label TSV. Each source scan gets its own reproducible random seed, so corruptions differ between scans. The script also compares IQM distributions of real and synthetic Poor scans (Bhattacharyya coefficient) as a realism check.
+
+```bash
+python -m scripts.generate_synthetic --config configs/synthetic.yaml     # run from the repo root
+```
+
+Enable the result in `configs/cnn.yaml` or `configs/resnet3d.yaml` (Models B and C) by uncommenting:
+
+```yaml
+data:
+  synthetic_label_file: data/synthetic_poor/synthetic_labels.tsv
+```
+
+Synthetic scans are added to the **training set only**, and only those whose *source participant* is in the training split are used: a synthetic scan is a corrupted copy of a real one, so using copies of validation or test children would leak. A configured `synthetic_label_file` that does not exist is an error, not a silent skip.
+
+## Running on HPC
+
+### SLURM
+
+`scripts/slurm_train.sh` targets the UCT HPC L40S partition (`--account=l40sfree`, `--partition=l40s`, `--gres=gpu:l40s:1`, 48 h limit). The first argument selects the model:
+
+```bash
+mkdir -p logs
+sbatch scripts/slurm_train.sh resnet3d      # default
+sbatch scripts/slurm_train.sh cnn
+sbatch scripts/slurm_train.sh rf
+```
+
+Update `--mail-user` in the script to your own address before submitting.
+
+### Container
+
+`hyperfind.def` builds an Apptainer/Singularity image (CUDA 12.2, Python 3.11, pinned dependencies). The image contains no data and no project source: bind-mount the data and run from the repository root.
+
+```bash
+singularity build hyperfind.sif hyperfind.def        # needs root or --fakeroot
+
+singularity exec --nv \
+    --bind /scratch/data:/data \
+    --bind /scratch/runs:/runs \
+    hyperfind.sif python -m hyperfind.training.train_rf --config configs/rf.yaml
+```
+
+## Tests
+
+```bash
+pytest
+```
+
+Tests run in GitHub Actions on every pull request and push to `main` (Python 3.10 and 3.11, CPU-only PyTorch).
+
+## Project structure
+
+```
+hyperfind/
+├── configs/                      # one YAML per model / task
+│   ├── rf.yaml                   #   Model A
+│   ├── cnn.yaml                  #   Model B
+│   ├── resnet3d.yaml             #   Model C
+│   ├── local.example.yaml        #   overlay for quick runs on a small subset
+│   └── synthetic.yaml            #   synthetic Poor scan generation
+├── hyperfind/                    # importable package
+│   ├── data/
+│   │   ├── swoop_dataset.py      #   scan discovery, label join, participant-level splits
+│   │   ├── slice_dataset.py      #   slice bags (3 orientations) for Model B
+│   │   ├── volume_dataset.py     #   3D volumes for Model C
+│   │   └── kspace_corruption.py  #   k-space motion simulation for synthetic Poor scans
+│   ├── features/
+│   │   └── iqm.py                #   20 image quality metrics for Model A
+│   ├── models/
+│   │   ├── random_forest.py      #   Model A
+│   │   ├── siamese_cnn.py        #   Model B: shared MobileNetV2 backbone
+│   │   ├── mil_attention.py      #   Model B: attention pooling over slices
+│   │   └── resnet3d.py           #   Model C (+ MedicalNet weight loading)
+│   ├── training/
+│   │   ├── train_rf.py
+│   │   ├── train_cnn.py
+│   │   ├── train_resnet3d.py
+│   │   └── losses.py             #   EMD + focal + class-weighted loss
+│   ├── evaluation/               #   reserved
+│   └── utils/
+│       ├── config.py             #   multi-file config merge, --set overrides, output subdir
+│       └── device.py             #   auto/cpu/cuda/mps device selection
+├── scripts/
+│   ├── slurm_train.sh            #   SLURM batch script (L40S)
+│   └── generate_synthetic.py     #   offline synthetic Poor scan generation
+├── tests/                        # pytest suite
+├── .github/workflows/tests.yml   # CI: run tests on PRs and pushes to main
+├── hyperfind.def                 # Apptainer/Singularity container definition
+├── pyproject.toml                # packaging + pytest config
+├── requirements.txt
+└── LICENSE
+```
+
+Runtime outputs (`runs/`, `logs/`, caches, pretrained weights) and your personal `configs/local.yaml` are created locally and are not tracked.
+
+## Contributing
+
+Changes go through pull requests against `main`; the test workflow must pass before merging.
+
+## Acknowledgements
+
+- MedicalNet pretrained weights: Chen et al. (2019), *Med3D: Transfer Learning for 3D Medical Image Analysis*.
+- Image backbone: MobileNetV2 (Sandler et al., 2018), ImageNet weights via torchvision.
+
+## License
+
+MIT — see [LICENSE](LICENSE).
