@@ -5,15 +5,12 @@ Loading of synthetic Poor scans for use in training.
 label TSV.  This module turns that TSV into rows that can be appended to a
 training DataFrame (``SwoopDataset.df``).
 
-Synthetic scans carry a single (corrupted axial) volume.  Models A and C read
-``axi_path`` directly.  Model B needs all three orientations, so
-``attach_native_orientations`` completes each synthetic row with the *real*
-coronal and sagittal volumes of its source scan (the generator records it in
-``source_scan``) and sets per-orientation labels: axial = the synthetic label
-(Poor), coronal/sagittal = Good (the source scan is Good overall, hence in every plane).  That is
-consistent with the overall label being the worst of the three orientations.
-A TSV that already has ``cor_path`` / ``sag_path`` columns (a future per-orientation
-generator) is used as is.
+Each synthetic scan is a full scan: ``axi_path``, ``cor_path`` and ``sag_path``
+(the corrupted plane is a new file, the other two are the source scan's real
+volumes) plus per-orientation labels ``qc_axi`` / ``qc_cor`` / ``qc_sag`` (Poor
+for the corrupted plane, Good for the others).  Models read them like any real
+row.  A TSV from an older generator that only has ``axi_path`` still loads;
+Model B will refuse it and ask for regeneration.
 
 Leakage: a synthetic scan is a corrupted copy of a real scan, so it must never
 be trained on if its *source participant* is in the validation or test split
@@ -28,7 +25,6 @@ import logging
 from pathlib import Path
 from typing import Iterable, Optional
 
-import numpy as np
 import pandas as pd
 
 from hyperfind.data.swoop_dataset import IGNORE_LABEL, RAW_TO_INT
@@ -84,15 +80,28 @@ def load_synthetic_rows(
         df = df[~bad].copy()
     df["label"] = df["label"].astype(int)
 
+    # per-orientation labels (absent in older TSVs -> IGNORE_LABEL)
+    for o in ("axi", "cor", "sag"):
+        col = f"qc_{o}"
+        if col in df.columns:
+            lab = df[col].str.strip().str.lower().map(RAW_TO_INT)
+            df[f"label_{o}"] = lab.fillna(IGNORE_LABEL).astype(int)
+        else:
+            df[f"label_{o}"] = IGNORE_LABEL
+
     if df["scan_name"].duplicated().any():
         dups = df.loc[df["scan_name"].duplicated(), "scan_name"].head(3).tolist()
         raise ValueError(f"Duplicate scan_name values in {tsv_path}, e.g. {dups}")
 
-    absent = ~df["axi_path"].map(lambda p: Path(p).is_file())
+    path_cols = [c for c in ("axi_path", "cor_path", "sag_path") if c in df.columns]
+    absent = pd.Series(False, index=df.index)
+    for c in path_cols:
+        absent |= ~df[c].map(lambda p: Path(p).is_file())
     if absent.any():
+        first = df[absent].iloc[0]
         logger.warning(
             "Dropping %d synthetic rows whose NIfTI file is missing (first: %s).",
-            int(absent.sum()), df.loc[absent, "axi_path"].iloc[0],
+            int(absent.sum()), first[[c for c in path_cols if not Path(first[c]).is_file()][0]],
         )
         df = df[~absent]
 
@@ -109,49 +118,18 @@ def load_synthetic_rows(
     return df.reset_index(drop=True)
 
 
-def attach_native_orientations(synth: pd.DataFrame, real: pd.DataFrame) -> pd.DataFrame:
-    """
-    Give synthetic rows the coronal/sagittal volumes and per-orientation labels Model B needs.
 
-    Parameters
-    ----------
-    synth : output of ``load_synthetic_rows``.
-    real : the real *training* rows (``SwoopDataset.df``), used to look up
-        each synthetic scan's ``source_scan``.
-
-    Rows whose source scan cannot be found are dropped with a warning.
+def axial_visible_rows(df: pd.DataFrame) -> pd.DataFrame:
     """
-    if synth.empty:
-        return synth
-    out = synth.copy()
-    have_native = {"cor_path", "sag_path"} <= set(out.columns)
-    if not have_native:
-        if "source_scan" not in out.columns:
-            raise ValueError(
-                "Model B needs coronal/sagittal volumes for synthetic scans: the TSV has "
-                "neither cor_path/sag_path nor a source_scan column. Regenerate it with "
-                "scripts/generate_synthetic.py."
-            )
-        src = real.set_index("scan_name")
-        found = out["source_scan"].isin(src.index)
-        if (~found).any():
-            logger.warning(
-                "Dropping %d synthetic scans whose source scan is not in the training set "
-                "(first: %s).", int((~found).sum()), out.loc[~found, "source_scan"].iloc[0],
-            )
-            out = out[found].copy()
-        s = src.loc[out["source_scan"]]
-        out["cor_path"] = s["cor_path"].to_numpy()
-        out["sag_path"] = s["sag_path"].to_numpy()
-        # An overall-Good source is Good in every plane (overall = worst of planes), even
-        # if its per-orientation labels are absent; otherwise use the source's own labels.
-        good = (s["label"].to_numpy() == 0)
-        out["label_cor"] = np.where(good, 0, s["label_cor"].to_numpy())
-        out["label_sag"] = np.where(good, 0, s["label_sag"].to_numpy())
-    for o in ("cor", "sag"):
-        if f"label_{o}" not in out.columns:
-            out[f"label_{o}"] = IGNORE_LABEL
-    out["label_axi"] = out["label"]            # the corrupted plane carries the synthetic label
-    for o in ("axi", "cor", "sag"):
-        out[f"label_{o}"] = out[f"label_{o}"].fillna(IGNORE_LABEL).astype(int)
-    return out.reset_index(drop=True)
+    Rows whose corrupted plane is the axial one.
+
+    Models that only see the axial volume (Model A, Model C) cannot tell that a scan
+    is Poor if the corruption is in the coronal or sagittal file, so training them
+    on those rows would teach them to call clean axial volumes Poor.  Rows without
+    per-orientation labels (older TSVs, which only ever corrupted the axial volume)
+    are kept.
+    """
+    if "label_axi" not in df.columns:
+        return df
+    keep = (df["label_axi"] == IGNORE_LABEL) | (df["label_axi"] == df["label"])
+    return df[keep].reset_index(drop=True)

@@ -122,18 +122,21 @@ def test_native_cache_roundtrip_and_float16(swoop, tmp_path):
     cache = tmp_path / "cache"
     ds = SliceBagDataset(swoop, img_size=16, cache_dir=cache)
     first = ds[1]
-    names = sorted(p.name for p in cache.iterdir())
-    assert names == [f"191_2_3M_{o}_native.npz" for o in ("axi", "cor", "sag")]
-    with np.load(cache / names[0]) as z:
+    files = sorted(cache.iterdir())
+    assert len(files) == 3 and all(f.name.endswith("_native.npz") for f in files)
+    names = " ".join(f.name.lower() for f in files)
+    assert all(k in names for k in ("axi", "cor", "sag"))       # one entry per plane
+    with np.load(files[0]) as z:
         assert z["vol"].dtype == np.float16
     again = ds[1]                                       # served from cache
+    assert len(list(cache.iterdir())) == 3
     for o in ORIENTATIONS:
         torch.testing.assert_close(first[o], again[o])
 
 
 def test_rejects_rows_missing_a_plane(swoop):
     swoop.df.loc[0, "cor_path"] = np.nan
-    with pytest.raises(ValueError, match="attach_native_orientations"):
+    with pytest.raises(ValueError, match="regenerate"):
         SliceBagDataset(swoop, img_size=16)
 
 

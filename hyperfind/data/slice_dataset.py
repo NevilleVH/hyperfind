@@ -10,9 +10,10 @@ Each bag comes from that orientation's own acquisition (``axi_path``,
 (axial → 2, coronal → 1, sagittal → 0).  Slices are resized preserving the
 physical aspect ratio (voxel sizes from the NIfTI header) and zero-padded to a
 square, so thick-slice sagittal/coronal views are not stretched.  Each
-orientation's normalised volume is cached separately (float16).  Every row must
-therefore have all three volumes; synthetic rows get their coronal/sagittal
-files from their source scan (see ``hyperfind.data.synthetic``).
+orientation's normalised volume is cached separately (float16), keyed by the
+file's location, so rows that share a file (a synthetic scan's uncorrupted planes
+are its source scan's files) share one cache entry.  Every row must have all three
+volumes.
 
 Each slice is:
   - intensity-normalised to [0, 1] using the volume's own p1/p99 range
@@ -72,6 +73,17 @@ def _normalise(arr: np.ndarray) -> np.ndarray:
     if rng < 1e-6:
         return np.zeros_like(arr)
     return (arr - p1) / rng
+
+
+def _cache_key(path) -> str:
+    """Cache name from the file's folder and name, so it is unique per file but shared by rows using it."""
+    p = Path(path)
+    name = p.name
+    for ext in (".nii.gz", ".nii"):
+        if name.endswith(ext):
+            name = name[: -len(ext)]
+            break
+    return f"{p.parent.name}__{name}"
 
 
 def _fit_slices(vol: np.ndarray, zooms: tuple[float, float], size: int) -> torch.Tensor:
@@ -137,8 +149,8 @@ class SliceBagDataset(Dataset):
         if missing:
             raise ValueError(
                 f"SliceBagDataset needs an axial, coronal and sagittal volume for every "
-                f"scan, but {missing} are missing for some rows.  Synthetic rows must "
-                f"be completed with hyperfind.data.synthetic.attach_native_orientations."
+                f"scan, but {missing} are missing for some rows.  If these are synthetic "
+                f"scans, regenerate the TSV with scripts/generate_synthetic.py."
             )
 
     def __len__(self) -> int:
@@ -155,7 +167,7 @@ class SliceBagDataset(Dataset):
         key = _ORI_KEY[ori]
         cache_path = None
         if self.cache_dir is not None:
-            cache_path = self.cache_dir / f"{row['scan_name']}_{key}_native.npz"
+            cache_path = self.cache_dir / f"{_cache_key(row[f'{key}_path'])}_native.npz"
             if cache_path.exists():
                 with np.load(cache_path) as z:
                     return z["vol"], (float(z["zooms"][0]), float(z["zooms"][1]))

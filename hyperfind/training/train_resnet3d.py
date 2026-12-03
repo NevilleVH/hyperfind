@@ -39,7 +39,7 @@ from torch.optim.lr_scheduler import CosineAnnealingLR
 from torch.utils.tensorboard import SummaryWriter
 
 from hyperfind.data.swoop_dataset import SwoopDataset as BIDSDataset
-from hyperfind.data.synthetic import load_synthetic_rows
+from hyperfind.data.synthetic import axial_visible_rows, load_synthetic_rows
 from hyperfind.data.volume_dataset import make_volume_loader
 from hyperfind.models.resnet3d import HyperfindResNet3D
 from hyperfind.training.losses import HyperfindLoss
@@ -187,6 +187,12 @@ def main(cfg: dict):
         synth_df = load_synthetic_rows(
             synth_tsv, train_participants=train_df["participant_id"].unique()
         )
+        # Model C sees only the axial volume: skip scans corrupted in another plane
+        n_all = len(synth_df)
+        synth_df = axial_visible_rows(synth_df)
+        if len(synth_df) < n_all:
+            logger.info("Skipped %d synthetic scans corrupted in a plane other than axial "
+                        "(Model C only sees the axial volume).", n_all - len(synth_df))
         train_df = pd.concat([train_df, synth_df], ignore_index=True)
         logger.info("Added %d synthetic Poor scans; total train=%d",
                     len(synth_df), len(train_df))
