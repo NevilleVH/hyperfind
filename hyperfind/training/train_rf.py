@@ -36,7 +36,7 @@ from sklearn.metrics import (
 from torch.utils.tensorboard import SummaryWriter
 
 from hyperfind.data.swoop_dataset import SwoopDataset as BIDSDataset, INT_TO_STR, N_CLASSES
-from hyperfind.features.iqm import FEATURE_NAMES, extract_iqms
+from hyperfind.features.iqm import FEATURE_NAMES, extract_iqms, is_degenerate
 from hyperfind.models.random_forest import HyperfindRF
 
 logging.basicConfig(
@@ -49,16 +49,26 @@ logger = logging.getLogger(__name__)
 
 # ── feature extraction with caching ──────────────────────────────────────────
 
-def _extract_one(idx: int, dataset: BIDSDataset, cache_dir: Path) -> np.ndarray:
+def _extract_one(idx: int, dataset: BIDSDataset, cache_dir: Path) -> np.ndarray | None:
+    """
+    IQM feature vector for one scan, or None if the scan is degenerate
+    (blank / non-finite volume) and should be excluded from training.
+    """
     import nibabel as nib
     row = dataset.df.iloc[idx]
     # Cache key is the scan_name (unique per scan)
     cache_file = cache_dir / (row["scan_name"] + "_iqm.npy")
     if cache_file.exists():
-        return np.load(cache_file)
+        cached = np.load(cache_file)
+        # Caches written before the NaN guard may contain NaN/inf: recompute.
+        if np.isfinite(cached).all():
+            return cached
     # Load axial volume for IQM extraction (representative orientation)
     img = nib.load(row["axi_path"])
     arr = img.get_fdata(dtype=np.float32)
+    if is_degenerate(arr):
+        logger.warning("Skipping degenerate (blank/non-finite) scan: %s", row["scan_name"])
+        return None
     feats = extract_iqms(arr)
     np.save(cache_file, feats)
     return feats
@@ -68,7 +78,13 @@ def extract_all(
     dataset: BIDSDataset,
     cache_dir: Path,
     n_jobs: int = -1,
-) -> np.ndarray:
+) -> tuple[np.ndarray, np.ndarray]:
+    """
+    Extract IQMs for every scan in the dataset.
+
+    Returns (X, y) with degenerate scans removed from both, so features and
+    labels always stay aligned.
+    """
     cache_dir.mkdir(parents=True, exist_ok=True)
     logger.info("Extracting IQMs for %d scans (n_jobs=%s)...", len(dataset), n_jobs)
     t0 = time.time()
@@ -76,7 +92,17 @@ def extract_all(
         delayed(_extract_one)(i, dataset, cache_dir) for i in range(len(dataset))
     )
     logger.info("IQM extraction done in %.1f s.", time.time() - t0)
-    return np.vstack(features)
+
+    keep = np.array([f is not None for f in features], dtype=bool)
+    if not keep.all():
+        logger.warning(
+            "Excluded %d of %d scans as degenerate.", int((~keep).sum()), len(keep)
+        )
+    if not keep.any():
+        raise RuntimeError("No usable scans: every volume was degenerate.")
+    X = np.vstack([f for f in features if f is not None])
+    y = np.asarray(dataset.labels)[keep]
+    return X, y
 
 
 # ── evaluation helpers ────────────────────────────────────────────────────────
@@ -147,13 +173,9 @@ def main(cfg: dict):
 
     # 2. Feature extraction
     cache_dir = Path(cfg["output"].get("cache_dir", run_dir / "iqm_cache"))
-    X_train = extract_all(train_ds, cache_dir, n_jobs=cfg.get("n_jobs", -1))
-    X_val   = extract_all(val_ds,   cache_dir, n_jobs=cfg.get("n_jobs", -1))
-    X_test  = extract_all(test_ds,  cache_dir, n_jobs=cfg.get("n_jobs", -1))
-
-    y_train = train_ds.labels
-    y_val   = val_ds.labels
-    y_test  = test_ds.labels
+    X_train, y_train = extract_all(train_ds, cache_dir, n_jobs=cfg.get("n_jobs", -1))
+    X_val,   y_val   = extract_all(val_ds,   cache_dir, n_jobs=cfg.get("n_jobs", -1))
+    X_test,  y_test  = extract_all(test_ds,  cache_dir, n_jobs=cfg.get("n_jobs", -1))
 
     # 3. Train
     logger.info("Training Random Forest...")

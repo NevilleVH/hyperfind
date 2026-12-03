@@ -73,6 +73,8 @@ def snr(arr: np.ndarray, fg_mask: np.ndarray) -> float:
         arr[:d[0], -d[1]:, -d[2]:].ravel(),
         arr[-d[0]:, -d[1]:, -d[2]:].ravel(),
     ])
+    if not fg_mask.any():
+        return 0.0
     bg_std = np.std(corners) + 1e-9
     return float(np.mean(arr[fg_mask]) / bg_std)
 
@@ -243,4 +245,24 @@ def extract_iqms(arr: np.ndarray) -> np.ndarray:
         float(stats.skew(fg_vals)),
     ]
 
-    return np.array(feats, dtype=np.float32)
+    # Constant / near-empty foregrounds make kurtosis and skew undefined (NaN).
+    # Return a finite vector so downstream models never see NaN/inf.  Callers
+    # that must not train on such scans should check is_degenerate() first.
+    out = np.array(feats, dtype=np.float32)
+    return np.nan_to_num(out, nan=0.0, posinf=0.0, neginf=0.0)
+
+
+def is_degenerate(arr: np.ndarray) -> bool:
+    """
+    True if a volume carries no usable image information: it contains
+    non-finite voxels, or every voxel has the same value (e.g. a blank or
+    failed reconstruction).
+
+    extract_iqms() returns finite fallback values for such volumes so it never
+    crashes, but those values are not meaningful quality measurements, so
+    training code should exclude these scans rather than learn from them.
+    """
+    arr = np.asarray(arr)
+    if arr.size == 0 or not np.isfinite(arr).all():
+        return True
+    return bool(arr.max() == arr.min())
