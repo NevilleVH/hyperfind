@@ -1,0 +1,45 @@
+# ── Local / small-subset overlay ─────────────────────────────────────────────
+# Layer this on top of any model config to run quickly on a laptop:
+#
+#   cp configs/local.example.yaml configs/local.yaml     # then edit the paths below
+#   python -m hyperfind.training.train_rf       --config configs/rf.yaml       configs/local.yaml
+#   python -m hyperfind.training.train_cnn      --config configs/cnn.yaml      configs/local.yaml
+#   python -m hyperfind.training.train_resnet3d --config configs/resnet3d.yaml configs/local.yaml
+#
+# Later files override earlier ones.  Single values can also be changed on the
+# command line without editing any file:   --set data.max_scans=60 --set training.n_epochs=1
+# configs/local.yaml is gitignored, so your personal paths stay out of the repo.
+
+data:
+  data_root: /path/to/your/data               # contains W1_LF/ and W2_LF/
+  label_files:
+    - /path/to/Khula_QC_labels.xlsx
+    - /path/to/SPACE_QC_labels.xlsx
+  max_scans: 40                               # use only ~this many scans (participant-level,
+                                              # rare classes kept); remove to use everything
+  # dataset_filter: [khula]                   # optionally restrict to one cohort
+  num_workers: 0                              # Model C reads data.num_workers
+
+num_workers: 0                                # Models A/B read the top-level value
+n_jobs: 2                                     # Model A parallelism
+
+device: auto                                  # auto | cpu | cuda | mps  (mps is opt-in)
+
+training:
+  n_epochs: 2
+  patience: 2
+
+model:
+  img_size: 112                               # Model B only (ignored by A and C).  Model B
+                                              # backpropagates through every slice of a scan
+                                              # at once, so 224 px needs far more memory than
+                                              # a laptop has; 112 px uses ~4x less.
+
+output:
+  subdir: local                               # e.g. runs/rf_baseline -> runs/local/rf_baseline,
+                                              # so local runs never overwrite full runs
+
+# Tips for slow machines:
+#   - Model B downloads ImageNet weights on first use; to skip: --set model.pretrained=false
+#   - Model C is the heaviest; shrink it with --set model.target_shape=[64,64,16] --set model.batch_size=2
+#     and skip MedicalNet with --set pretrain.medicalnet_checkpoint=null

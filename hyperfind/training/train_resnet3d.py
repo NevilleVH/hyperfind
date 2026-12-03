@@ -32,7 +32,6 @@ from pathlib import Path
 import numpy as np
 import torch
 import torch.nn as nn
-import yaml
 from sklearn.metrics import balanced_accuracy_score, cohen_kappa_score, f1_score
 from torch.amp import GradScaler, autocast
 from torch.optim import AdamW
@@ -43,6 +42,8 @@ from hyperfind.data.swoop_dataset import SwoopDataset as BIDSDataset
 from hyperfind.data.volume_dataset import make_volume_loader
 from hyperfind.models.resnet3d import HyperfindResNet3D
 from hyperfind.training.losses import HyperfindLoss
+from hyperfind.utils.config import add_config_args, load_config
+from hyperfind.utils.device import resolve_device
 
 logging.basicConfig(
     level=logging.INFO,
@@ -155,7 +156,7 @@ def main(cfg: dict):
     out_dir.mkdir(parents=True, exist_ok=True)
     writer  = SummaryWriter(log_dir=str(out_dir / "tb"))
 
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    device = resolve_device(cfg.get("device", "auto"))
     logger.info("Device: %s", device)
 
     # ── Dataset ───────────────────────────────────────────────────────────────
@@ -164,12 +165,16 @@ def main(cfg: dict):
         label_files=cfg["data"]["label_files"],
         qc_col=cfg["data"].get("qc_col", "QC_all_T2"),
         dataset_filter=cfg["data"].get("dataset_filter"),
+        max_scans=cfg["data"].get("max_scans"),
+        subset_seed=cfg.get("seed", 42),
     )
-    train_df, val_df, test_df = ds.split(
+    train_ds, val_ds, test_ds = ds.split(
         val_frac=cfg["data"].get("val_frac", 0.15),
         test_frac=cfg["data"].get("test_frac", 0.15),
         seed=seed,
     )
+    # VolumeDataset works on DataFrames, not SwoopDataset views
+    train_df, val_df, test_df = train_ds.df, val_ds.df, test_ds.df
     logger.info("Split: train=%d  val=%d  test=%d",
                 len(train_df), len(val_df), len(test_df))
 
@@ -318,8 +323,6 @@ def main(cfg: dict):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Train 3D ResNet-18 QC classifier")
-    parser.add_argument("--config", required=True)
+    add_config_args(parser)
     args = parser.parse_args()
-    with open(args.config) as f:
-        cfg = yaml.safe_load(f)
-    main(cfg)
+    main(load_config(args.config, args.overrides))

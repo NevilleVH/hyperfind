@@ -28,7 +28,6 @@ from pathlib import Path
 import numpy as np
 import torch
 import torch.nn as nn
-import yaml
 from sklearn.metrics import (
     balanced_accuracy_score,
     classification_report,
@@ -44,6 +43,8 @@ from hyperfind.data.swoop_dataset import SwoopDataset as BIDSDataset, INT_TO_STR
 from hyperfind.data.slice_dataset import SliceBagDataset, make_loader
 from hyperfind.models.siamese_cnn import SiameseMILCNN
 from hyperfind.training.losses import HyperfindLoss
+from hyperfind.utils.config import add_config_args, load_config
+from hyperfind.utils.device import resolve_device
 
 logging.basicConfig(
     level=logging.INFO,
@@ -175,7 +176,7 @@ def main(cfg: dict):
     run_dir.mkdir(parents=True, exist_ok=True)
     writer = SummaryWriter(log_dir=str(run_dir / "tb"))
 
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    device = resolve_device(cfg.get("device", "auto"))
     logger.info("Using device: %s", device)
 
     # ── data ──────────────────────────────────────────────────────────────────
@@ -184,6 +185,8 @@ def main(cfg: dict):
         label_files=cfg["data"]["label_files"],
         qc_col=cfg["data"].get("qc_col", "QC_all_T2"),
         dataset_filter=cfg["data"].get("dataset_filter"),
+        max_scans=cfg["data"].get("max_scans"),
+        subset_seed=cfg.get("seed", 42),
     )
     train_bids, val_bids, test_bids = full_ds.split(
         val_frac=cfg["data"].get("val_frac", 0.15),
@@ -323,8 +326,6 @@ def main(cfg: dict):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Train HYPERFIND CNN (Model B)")
-    parser.add_argument("--config", required=True)
+    add_config_args(parser)
     args = parser.parse_args()
-    with open(args.config) as f:
-        cfg = yaml.safe_load(f)
-    main(cfg)
+    main(load_config(args.config, args.overrides))
