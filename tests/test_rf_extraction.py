@@ -8,7 +8,8 @@ nib = pytest.importorskip("nibabel")
 
 from hyperfind.features.iqm import FEATURE_NAMES, extract_iqms
 from hyperfind.models.rf_planes import IGNORE, PLANES
-from hyperfind.training.train_rf import _extract_plane, _plane_labels, extract_planes
+from hyperfind.data.plane_labels import plane_labels
+from hyperfind.training.train_rf import _extract_plane, extract_planes
 
 # native layouts: the through-plane (thin) axis is 2 (axi), 1 (cor), 0 (sag)
 LAYOUT = {"axi": (24, 24, 12), "cor": (24, 12, 24), "sag": (12, 24, 24)}
@@ -125,11 +126,11 @@ def test_all_degenerate_raises(tmp_path):
 def test_missing_plane_labels_are_inferred_only_for_good_scans():
     df = pd.DataFrame({"label": [0, 2, 1], "label_axi": [IGNORE, IGNORE, 0],
                        "label_cor": [IGNORE, IGNORE, 1], "label_sag": [IGNORE, IGNORE, 0]})
-    out = _plane_labels(df, df["label"].to_numpy())
+    out = plane_labels(df, df["label"].to_numpy())
     assert out.tolist() == [[0, 0, 0], [IGNORE, IGNORE, IGNORE], [0, 1, 0]]
 
 
 def test_no_plane_label_columns_at_all():
     df = pd.DataFrame({"label": [0, 2]})
-    out = _plane_labels(df, df["label"].to_numpy())
+    out = plane_labels(df, df["label"].to_numpy())
     assert out.tolist() == [[0, 0, 0], [IGNORE, IGNORE, IGNORE]]

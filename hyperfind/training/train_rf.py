@@ -38,6 +38,7 @@ from torch.utils.tensorboard import SummaryWriter
 
 from hyperfind.data.slice_dataset import DEFAULT_SLICE_AXES
 from hyperfind.data.swoop_dataset import SwoopDataset as BIDSDataset, INT_TO_STR, N_CLASSES
+from hyperfind.data.plane_labels import plane_labels
 from hyperfind.features.iqm import FEATURE_NAMES, extract_iqms, is_degenerate
 from hyperfind.models.rf_planes import IGNORE, MODES, PLANES, PlaneFeatures, PlaneRF
 from hyperfind.utils.config import add_config_args, load_config
@@ -90,25 +91,6 @@ def _extract_plane(idx: int, dataset: BIDSDataset, plane: str, cache_dir: Path) 
     return feats
 
 
-def _plane_labels(df, y: np.ndarray) -> np.ndarray:
-    """
-    (n, 3) per-plane labels from ``label_axi/cor/sag`` (IGNORE where absent).  Where a
-    plane label is missing but the scan is Good overall, every plane is Good (overall =
-    worst of the planes), so those labels are filled in.
-    """
-    cols = []
-    for plane in PLANES:
-        col = f"label_{plane}"
-        cols.append(df[col].fillna(IGNORE).to_numpy(dtype=int) if col in df.columns
-                    else np.full(len(df), IGNORE, dtype=int))
-    planes = np.stack(cols, axis=1)
-    fill = (planes == IGNORE) & (y[:, None] == 0)
-    if fill.any():
-        logger.info("Inferred %d per-plane labels (Good) from overall-Good scans.", int(fill.sum()))
-    planes[fill] = 0
-    return planes
-
-
 def extract_planes(dataset: BIDSDataset, cache_dir: Path, n_jobs: int = -1) -> PlaneFeatures:
     """
     Extract IQMs for every plane of every scan.
@@ -143,7 +125,7 @@ def extract_planes(dataset: BIDSDataset, cache_dir: Path, n_jobs: int = -1) -> P
         logger.warning("%d plane volume(s) unusable; those planes are masked.", int((~valid[keep]).sum()))
 
     y = np.asarray(dataset.labels)
-    planes = _plane_labels(dataset.df, y)
+    planes = plane_labels(dataset.df, y)
     names = dataset.df["scan_name"].tolist()
     return PlaneFeatures(F, valid, planes, y, names).select(keep)
 

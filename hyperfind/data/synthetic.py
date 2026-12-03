@@ -116,20 +116,3 @@ def load_synthetic_rows(
         df = df[keep]
 
     return df.reset_index(drop=True)
-
-
-
-def axial_visible_rows(df: pd.DataFrame) -> pd.DataFrame:
-    """
-    Rows whose corrupted plane is the axial one.
-
-    Models that only see the axial volume (Model A, Model C) cannot tell that a scan
-    is Poor if the corruption is in the coronal or sagittal file, so training them
-    on those rows would teach them to call clean axial volumes Poor.  Rows without
-    per-orientation labels (older TSVs, which only ever corrupted the axial volume)
-    are kept.
-    """
-    if "label_axi" not in df.columns:
-        return df
-    keep = (df["label_axi"] == IGNORE_LABEL) | (df["label_axi"] == df["label"])
-    return df[keep].reset_index(drop=True)

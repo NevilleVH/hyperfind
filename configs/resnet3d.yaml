@@ -9,7 +9,8 @@ data:
     - /data/labels/Khula_QC_labels.xlsx
     - /data/labels/SPACE_QC_labels.xlsx
 
-  # Column in the Excel files holding the overall QC label
+  # Column in the Excel files holding the overall QC label.  The per-plane labels
+  # (quality_AXI_T2, quality_COR_T2, quality_SAG_T2) are read automatically.
   qc_col: QC_all_T2
 
   # Restrict to a subset of datasets; comment out to use both
@@ -44,9 +45,18 @@ model:
   # Dropout before classifier head
   dropout: 0.4
 
-  # Batch size: keep low for 3D volumes (memory!)
-  # 128×128×32 volume ≈ 4 MB float32; a batch of 4 ≈ 16 MB before activations
-  batch_size: 4
+  # How the shared trunk is told which plane (axial / coronal / sagittal) it sees.
+  # Each plane always has its own linear head; this is about the trunk itself.
+  #   none     trunk is plane-blind
+  #   channel  plane one-hot appended as 3 extra constant input channels (+28k params)
+  #   pooled   learned per-plane vector added to the pooled features (+1.5k params)
+  # TODO(film): "film" (per-plane scale/shift after each residual stage, +5.8k params)
+  # is not implemented yet; see hyperfind/models/resnet3d.py.
+  plane_embedding: none
+
+  # Scans per batch.  Each scan is three volumes (axial, coronal, sagittal), so a
+  # batch of 2 runs six 128×128×32 volumes through the network.
+  batch_size: 2
 
   # Set true to freeze backbone and train only the head (linear probing)
   freeze_backbone: false

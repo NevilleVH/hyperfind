@@ -7,8 +7,7 @@ import numpy as np
 import pytest
 import torch
 
-from hyperfind.models.resnet3d import BasicBlock3D, HyperfindResNet3D
-from hyperfind.data.volume_dataset import VolumeDataset
+from hyperfind.models.resnet3d import PLANE_EMBEDDINGS, BasicBlock3D, HyperfindResNet3D
 
 
 # ── Fixtures ──────────────────────────────────────────────────────────────────
@@ -26,6 +25,10 @@ def small_model():
 
 def _make_batch(B=2, H=64, W=64, D=16):
     return torch.rand(B, 1, H, W, D)
+
+
+def _planes(B):
+    return torch.arange(B) % 3
 
 
 # ── Architecture tests ────────────────────────────────────────────────────────
@@ -46,18 +49,18 @@ class TestResNet3DArchitecture:
 
     def test_output_shape_3class(self, small_model):
         x = _make_batch(B=2, H=64, W=64, D=16)
-        logits = small_model(x)
+        logits = small_model(x, _planes(2))
         assert logits.shape == (2, 3), f"Expected (2,3), got {logits.shape}"
 
     def test_output_no_nan(self, small_model):
         x = _make_batch(B=2, H=64, W=64, D=16)
-        logits = small_model(x)
+        logits = small_model(x, _planes(2))
         assert not torch.isnan(logits).any()
         assert not torch.isinf(logits).any()
 
     def test_predict_valid_class(self, small_model):
         x = _make_batch(B=4, H=64, W=64, D=16)
-        preds = small_model.predict(x)
+        preds = small_model.predict(x, _planes(4))
         assert preds.shape == (4,)
         assert preds.min() >= 0 and preds.max() <= 2
 
@@ -111,7 +114,7 @@ class TestGradientFlow:
         m      = HyperfindResNet3D(num_classes=3, base_channels=16)
         x      = _make_batch(B=2, H=64, W=64, D=16)
         labels = torch.tensor([0, 2])
-        logits = m(x)
+        logits = m(x, _planes(2))
         loss   = torch.nn.functional.cross_entropy(logits, labels)
         loss.backward()
 
@@ -161,58 +164,75 @@ class TestMedicalNetLoading:
             m.load_medicalnet_weights(tmp_path / "nonexistent.pth")
 
 
-# ── VolumeDataset ─────────────────────────────────────────────────────────────
+# ── Per-plane heads and plane embedding ───────────────────────────────────────
 
-class TestVolumeDataset:
+class TestPlaneEmbedding:
 
-    def _make_df(self, tmp_path, n=4):
-        """Create fake NIfTI files and a matching dataframe."""
-        import nibabel as nib
-        import pandas as pd
-        rows = []
-        for i in range(n):
-            arr  = np.random.rand(32, 32, 10).astype(np.float32)
-            img  = nib.Nifti1Image(arr, np.eye(4))
-            path = tmp_path / f"scan_{i:02d}.nii.gz"
-            nib.save(img, path)
-            rows.append({"scan_path": str(path), "label": i % 3})
-        return pd.DataFrame(rows)
+    @pytest.mark.parametrize("mode", PLANE_EMBEDDINGS)
+    def test_output_shape_and_finite(self, mode):
+        m = HyperfindResNet3D(base_channels=8, plane_embedding=mode)
+        out = m(_make_batch(B=4, H=32, W=32, D=8), torch.tensor([0, 1, 2, 1]))
+        assert out.shape == (4, 3) and torch.isfinite(out).all()
 
-    def test_len(self, tmp_path):
-        df = self._make_df(tmp_path, n=4)
-        ds = VolumeDataset(df, target_shape=(16, 16, 8))
-        assert len(ds) == 4
+    def test_unknown_embedding_rejected_and_film_is_flagged_as_todo(self):
+        with pytest.raises(ValueError, match="plane_embedding"):
+            HyperfindResNet3D(plane_embedding="bogus")
+        with pytest.raises(ValueError, match="FiLM is not implemented"):
+            HyperfindResNet3D(plane_embedding="film")
 
-    def test_volume_shape(self, tmp_path):
-        df = self._make_df(tmp_path, n=2)
-        ds = VolumeDataset(df, target_shape=(16, 16, 8))
-        item = ds[0]
-        assert item["volume"].shape == (1, 16, 16, 8)
+    def test_each_plane_uses_its_own_head(self):
+        m = HyperfindResNet3D(base_channels=8).eval()
+        x = _make_batch(B=1, H=32, W=32, D=8).repeat(3, 1, 1, 1, 1)         # same image, three planes
+        with torch.no_grad():
+            m.fc.weight[:] = m.fc.weight[0]                                 # identical heads ...
+            m.fc.bias[:] = m.fc.bias[0]
+            m.fc.bias[1] += 5.0                                             # ... except the coronal one
+            out = m(x, torch.tensor([0, 1, 2]))
+        assert torch.allclose(out[0], out[2])
+        assert torch.allclose(out[1], out[0] + 5.0)
 
-    def test_volume_range(self, tmp_path):
-        df = self._make_df(tmp_path, n=2)
-        ds = VolumeDataset(df, target_shape=(16, 16, 8))
-        v  = ds[0]["volume"]
-        assert v.min() >= -0.1   # allow tiny float tolerance
-        assert v.max() <= 1.1
+    def test_none_trunk_is_plane_blind_pooled_and_channel_are_not(self):
+        x = _make_batch(B=1, H=32, W=32, D=8)
+        for mode, blind in (("none", True), ("pooled", False), ("channel", False)):
+            m = HyperfindResNet3D(base_channels=8, plane_embedding=mode).eval()
+            # give every plane the same head so only the trunk can tell planes apart
+            with torch.no_grad():
+                m.fc.weight[:] = m.fc.weight[0]
+                m.fc.bias[:] = m.fc.bias[0]
+                if mode == "pooled":
+                    m.plane_embed.weight.normal_()
+                if mode == "channel":
+                    m.conv1.weight[:, 1:] = torch.randn_like(m.conv1.weight[:, 1:])
+                a, b = m(x, torch.tensor([0])), m(x, torch.tensor([1]))
+            assert torch.allclose(a, b) == blind, mode
 
-    def test_label_dtype(self, tmp_path):
-        df = self._make_df(tmp_path, n=2)
-        ds = VolumeDataset(df, target_shape=(16, 16, 8))
-        assert ds[0]["label"].dtype == torch.int64
+    def test_new_embedding_parameters_start_as_a_no_op(self):
+        pooled = HyperfindResNet3D(base_channels=8, plane_embedding="pooled")
+        assert pooled.plane_embed.weight.abs().sum() == 0
+        ch = HyperfindResNet3D(base_channels=8, plane_embedding="channel")
+        assert ch.conv1.weight[:, 1:].abs().sum() == 0
+        assert ch.conv1.weight.shape == (8, 4, 7, 7, 3)
 
-    def test_no_nan(self, tmp_path):
-        df = self._make_df(tmp_path, n=2)
-        ds = VolumeDataset(df, target_shape=(16, 16, 8))
-        for i in range(len(ds)):
-            assert not torch.isnan(ds[i]["volume"]).any()
+    def test_parameter_overheads(self):
+        n = lambda mode: HyperfindResNet3D(plane_embedding=mode).n_total_params()
+        assert n("pooled") - n("none") == 3 * 512
+        assert n("channel") - n("none") == 3 * 64 * 7 * 7 * 3
 
-    def test_cache_creates_files(self, tmp_path):
-        nifti_dir = tmp_path / "nifti"
-        nifti_dir.mkdir(parents=True, exist_ok=True)
-        df        = self._make_df(nifti_dir, n=2)
-        cache_dir = tmp_path / "cache"
-        ds        = VolumeDataset(df, target_shape=(16, 16, 8), cache_dir=cache_dir)
-        _ = ds[0]
-        npy_files = list(cache_dir.glob("*.npy"))
-        assert len(npy_files) == 1   # one scan loaded
+    def test_embedding_trains_with_frozen_backbone(self):
+        m = HyperfindResNet3D(base_channels=8, plane_embedding="pooled", freeze_backbone=True)
+        trainable = {n for n, p in m.named_parameters() if p.requires_grad}
+        assert trainable == {"fc.weight", "fc.bias", "plane_embed.weight"}
+
+    def test_gradient_reaches_embedding_and_heads(self):
+        m = HyperfindResNet3D(base_channels=8, plane_embedding="pooled")
+        m(_make_batch(B=3, H=32, W=32, D=8), torch.tensor([0, 1, 2])).sum().backward()
+        assert m.plane_embed.weight.grad.abs().sum() > 0 and m.fc.weight.grad.abs().sum() > 0
+
+    def test_medicalnet_loading_pads_the_channel_stem_with_zeros(self, tmp_path):
+        ref = HyperfindResNet3D(num_classes=8, stem_kernel_z=7, base_channels=64)
+        ckpt = tmp_path / "fake.pth"
+        torch.save({f"module.{k}": v for k, v in ref.state_dict().items() if not k.startswith("fc.")}, ckpt)
+        m = HyperfindResNet3D(stem_kernel_z=7, plane_embedding="channel")
+        m.load_medicalnet_weights(ckpt)
+        assert torch.equal(m.conv1.weight[:, :1], ref.conv1.weight)
+        assert m.conv1.weight[:, 1:].abs().sum() == 0

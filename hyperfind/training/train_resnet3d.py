@@ -7,12 +7,17 @@ Usage
 
 What it does
 ------------
-1. Load BIDS dataset and create participant-level stratified splits.
+1. Load the dataset and create participant-level stratified splits.
 2. Optionally load MedicalNet pretrained weights.
-3. Train with AdamW + cosine-annealing LR, HyperfindLoss (EMD + Focal +
-   class weights), automatic mixed precision (AMP), early stopping on val
-   balanced_accuracy.
-4. Log metrics to TensorBoard; save best checkpoint.
+3. Each scan is three volumes (axial, coronal, sagittal).  One shared 3D ResNet runs
+   on each, with a linear head per plane trained on that plane's label
+   (``quality_{AXI,COR,SAG}_T2``).  The overall prediction is the worst of the
+   planes, which is how ``QC_all_T2`` is defined.  ``model.plane_embedding`` sets how
+   the trunk is told which plane it sees.
+4. Train with AdamW + cosine-annealing LR, HyperfindLoss (EMD + Focal +
+   per-plane class weights), automatic mixed precision (AMP), early stopping on
+   the validation balanced_accuracy of the overall (worst-of) prediction.
+5. Log metrics to TensorBoard; save best checkpoint.
 
 AMP notes
 ---------
@@ -38,8 +43,9 @@ from torch.optim import AdamW
 from torch.optim.lr_scheduler import CosineAnnealingLR
 from torch.utils.tensorboard import SummaryWriter
 
-from hyperfind.data.swoop_dataset import SwoopDataset as BIDSDataset
-from hyperfind.data.synthetic import axial_visible_rows, load_synthetic_rows
+from hyperfind.data.plane_labels import PLANES, plane_labels
+from hyperfind.data.swoop_dataset import IGNORE_LABEL, SwoopDataset as BIDSDataset
+from hyperfind.data.synthetic import load_synthetic_rows
 from hyperfind.data.volume_dataset import make_volume_loader
 from hyperfind.models.resnet3d import HyperfindResNet3D
 from hyperfind.training.losses import HyperfindLoss
@@ -65,12 +71,32 @@ def set_seed(seed: int):
 
 
 def compute_class_weights(labels: np.ndarray, num_classes: int = 3) -> torch.Tensor:
-    """Inverse-frequency class weights."""
-    counts = np.bincount(labels, minlength=num_classes).astype(np.float32)
+    """Inverse-frequency class weights (labels equal to IGNORE_LABEL are not counted)."""
+    labels = np.asarray(labels)
+    counts = np.bincount(labels[labels != IGNORE_LABEL], minlength=num_classes).astype(np.float32)
     counts = np.maximum(counts, 1)
     weights = 1.0 / counts
     weights /= weights.sum()
     return torch.tensor(weights, dtype=torch.float32)
+
+
+def plane_criteria(cfg: dict, train_df, device: torch.device) -> list[nn.Module]:
+    """
+    One loss per plane, each weighted by that plane's own class frequencies.  Planes
+    differ in how often they are bad, so weighting per plane keeps the class balance
+    the same in every plane and gives the model no incentive to guess the label from
+    the plane alone.
+    """
+    labels = plane_labels(train_df, train_df["label"].to_numpy(dtype=int))
+    return [
+        HyperfindLoss.from_config(cfg, class_weights=compute_class_weights(labels[:, p]).to(device)).to(device)
+        for p in range(len(PLANES))
+    ]
+
+
+def worst_of(preds: np.ndarray, valid: np.ndarray) -> np.ndarray:
+    """Overall prediction: the worst class over each scan's usable planes (0 if none)."""
+    return np.where(valid, preds, 0).max(axis=1)
 
 
 # ── Training / evaluation loops ───────────────────────────────────────────────
@@ -78,13 +104,17 @@ def compute_class_weights(labels: np.ndarray, num_classes: int = 3) -> torch.Ten
 def run_epoch(
     model: HyperfindResNet3D,
     loader,
-    criterion: nn.Module,
+    criteria: list[nn.Module],
     optimizer: torch.optim.Optimizer | None,
     device: torch.device,
     grad_clip: float = 1.0,
     scaler: GradScaler | None = None,
 ) -> dict[str, float]:
     """Run one epoch; returns dict of scalar metrics.
+
+    The loss is the mean over all labelled planes of the per-plane loss.  Overall
+    metrics (``bal_acc``, ``kappa``, ``f1_*``) compare the worst-of-planes prediction
+    with the overall label; ``bal_acc_{axi,cor,sag}`` are per-plane.
 
     Parameters
     ----------
@@ -98,20 +128,34 @@ def run_epoch(
     # autocast device type: 'cuda' or 'cpu' (no-op on CPU)
     amp_device = device.type if device.type in ("cuda", "cpu") else "cpu"
 
-    total_loss   = 0.0
-    all_preds    = []
-    all_labels   = []
+    total_loss, n_loss = 0.0, 0
+    preds_l, valid_l, plane_lab_l, overall_l = [], [], [], []
 
     with torch.set_grad_enabled(is_train):
         for batch in loader:
-            volumes = batch["volume"].to(device)   # (B,1,H,W,D)
-            labels  = batch["label"].to(device)    # (B,)
+            volumes = batch["volume"].to(device)             # (B,3,1,H,W,D)
+            valid   = batch["valid"].to(device)              # (B,3)
+            p_lab   = batch["plane_labels"].to(device)       # (B,3)
+            B, P = valid.shape
+
+            x = volumes.flatten(0, 1)[valid.flatten()]       # usable planes only
+            plane = torch.arange(P, device=device).repeat(B)[valid.flatten()]
 
             with autocast(device_type=amp_device, enabled=(scaler is not None)):
-                logits = model(volumes)
-                loss   = criterion(logits, labels)
+                out = model(x, plane)
+                logits = out.new_zeros(B * P, out.shape[1])
+                logits[valid.flatten()] = out
+                logits = logits.view(B, P, -1)
+                losses, counts = [], []
+                for p in range(P):
+                    m = p_lab[:, p] != IGNORE_LABEL
+                    if m.any():
+                        losses.append(criteria[p](logits[m, p], p_lab[m, p]))
+                        counts.append(int(m.sum()))
+                n = sum(counts)
+                loss = (sum(l * c for l, c in zip(losses, counts)) / n) if n else logits.sum() * 0.0
 
-            if is_train:
+            if is_train and n:
                 optimizer.zero_grad()
                 if scaler is not None:
                     scaler.scale(loss).backward()
@@ -124,27 +168,31 @@ def run_epoch(
                     nn.utils.clip_grad_norm_(model.parameters(), grad_clip)
                     optimizer.step()
 
-            total_loss += loss.item() * labels.size(0)
-            preds       = logits.argmax(dim=1).cpu().numpy()
-            all_preds.extend(preds.tolist())
-            all_labels.extend(labels.cpu().numpy().tolist())
+            total_loss += loss.item() * n
+            n_loss += n
+            preds_l.append(logits.argmax(dim=2).cpu().numpy())
+            valid_l.append(valid.cpu().numpy())
+            plane_lab_l.append(p_lab.cpu().numpy())
+            overall_l.append(batch["label"].numpy())
 
-    n            = len(all_labels)
-    all_preds    = np.array(all_preds)
-    all_labels   = np.array(all_labels)
-    bal_acc      = balanced_accuracy_score(all_labels, all_preds)
-    kappa        = cohen_kappa_score(all_labels, all_preds, weights="quadratic")
-    f1_per_class = f1_score(all_labels, all_preds, average=None, labels=[0, 1, 2],
-                            zero_division=0)
+    preds, valid = np.concatenate(preds_l), np.concatenate(valid_l)
+    plane_lab, labels = np.concatenate(plane_lab_l), np.concatenate(overall_l)
+    overall = worst_of(preds, valid)
 
-    return {
-        "loss":          total_loss / n,
-        "bal_acc":       bal_acc,
-        "kappa":         kappa,
-        "f1_good":       float(f1_per_class[0]),
-        "f1_unsure":     float(f1_per_class[1]),
-        "f1_poor":       float(f1_per_class[2]),
+    f1_per_class = f1_score(labels, overall, average=None, labels=[0, 1, 2], zero_division=0)
+    out = {
+        "loss":      total_loss / max(n_loss, 1),
+        "bal_acc":   balanced_accuracy_score(labels, overall),
+        "kappa":     cohen_kappa_score(labels, overall, weights="quadratic"),
+        "f1_good":   float(f1_per_class[0]),
+        "f1_unsure": float(f1_per_class[1]),
+        "f1_poor":   float(f1_per_class[2]),
     }
+    for p, name in enumerate(PLANES):
+        m = plane_lab[:, p] != IGNORE_LABEL
+        if m.any():
+            out[f"bal_acc_{name}"] = float(balanced_accuracy_score(plane_lab[m, p], preds[m, p]))
+    return out
 
 
 # ── Main ──────────────────────────────────────────────────────────────────────
@@ -187,12 +235,6 @@ def main(cfg: dict):
         synth_df = load_synthetic_rows(
             synth_tsv, train_participants=train_df["participant_id"].unique()
         )
-        # Model C sees only the axial volume: skip scans corrupted in another plane
-        n_all = len(synth_df)
-        synth_df = axial_visible_rows(synth_df)
-        if len(synth_df) < n_all:
-            logger.info("Skipped %d synthetic scans corrupted in a plane other than axial "
-                        "(Model C only sees the axial volume).", n_all - len(synth_df))
         train_df = pd.concat([train_df, synth_df], ignore_index=True)
         logger.info("Added %d synthetic Poor scans; total train=%d",
                     len(synth_df), len(train_df))
@@ -217,13 +259,17 @@ def main(cfg: dict):
 
     # ── Model ─────────────────────────────────────────────────────────────────
     model_cfg = cfg.get("model", {})
-    model = HyperfindResNet3D(
+    model_kwargs = dict(
         num_classes=3,
         stem_kernel_z=model_cfg.get("stem_kernel_z", 3),
         base_channels=model_cfg.get("base_channels", 64),
         dropout=model_cfg.get("dropout", 0.4),
-        freeze_backbone=model_cfg.get("freeze_backbone", False),
+        plane_embedding=model_cfg.get("plane_embedding", "none"),
+    )
+    model = HyperfindResNet3D(
+        **model_kwargs, freeze_backbone=model_cfg.get("freeze_backbone", False),
     ).to(device)
+    logger.info("Plane embedding: %s", model_kwargs["plane_embedding"])
 
     # Optional MedicalNet pretraining
     medicalnet_ckpt = cfg.get("pretrain", {}).get("medicalnet_checkpoint")
@@ -239,10 +285,7 @@ def main(cfg: dict):
                 f"{model.n_trainable_params():,}", f"{model.n_total_params():,}")
 
     # ── Loss & optimiser ──────────────────────────────────────────────────────
-    class_weights = compute_class_weights(
-        train_df["label"].values, num_classes=3
-    ).to(device)
-    criterion = HyperfindLoss.from_config(cfg, class_weights=class_weights).to(device)
+    criteria = plane_criteria(cfg, train_df, device)
 
     n_epochs     = cfg["training"].get("n_epochs", 60)
     lr           = cfg["training"].get("lr", 3e-4)
@@ -262,13 +305,13 @@ def main(cfg: dict):
     scheduler   = CosineAnnealingLR(optimizer, T_max=n_epochs, eta_min=1e-6)
 
     # ── Training loop ─────────────────────────────────────────────────────────
-    best_val_bal_acc = 0.0
+    best_val_bal_acc = -1.0      # below any score, so the first epoch always saves a checkpoint
     no_improve       = 0
     best_ckpt_path   = out_dir / "best_model.pt"
 
     for epoch in range(1, n_epochs + 1):
-        train_m = run_epoch(model, train_loader, criterion, optimizer, device, grad_clip, scaler)
-        val_m   = run_epoch(model, val_loader,   criterion, None,      device, scaler=None)
+        train_m = run_epoch(model, train_loader, criteria, optimizer, device, grad_clip, scaler)
+        val_m   = run_epoch(model, val_loader,   criteria, None,      device, scaler=None)
 
         scheduler.step()
         lr_now = scheduler.get_last_lr()[0]
@@ -282,10 +325,11 @@ def main(cfg: dict):
         logger.info(
             "Epoch %3d/%d  "
             "train loss=%.4f bal_acc=%.3f  |  "
-            "val loss=%.4f bal_acc=%.3f kappa=%.3f  |  lr=%.2e",
+            "val loss=%.4f bal_acc=%.3f kappa=%.3f  [%s]  |  lr=%.2e",
             epoch, n_epochs,
             train_m["loss"], train_m["bal_acc"],
             val_m["loss"],   val_m["bal_acc"],   val_m["kappa"],
+            " ".join(f"{n}={val_m[f'bal_acc_{n}']:.3f}" for n in PLANES if f"bal_acc_{n}" in val_m),
             lr_now,
         )
 
@@ -305,21 +349,17 @@ def main(cfg: dict):
 
     # ── Test evaluation ────────────────────────────────────────────────────────
     logger.info("Loading best checkpoint for test evaluation...")
-    best_model = HyperfindResNet3D.load(
-        best_ckpt_path,
-        num_classes=3,
-        stem_kernel_z=model_cfg.get("stem_kernel_z", 3),
-        base_channels=model_cfg.get("base_channels", 64),
-        dropout=model_cfg.get("dropout", 0.4),
-    ).to(device)
+    best_model = HyperfindResNet3D.load(best_ckpt_path, **model_kwargs).to(device)
 
-    test_m = run_epoch(best_model, test_loader, criterion, None, device)
+    test_m = run_epoch(best_model, test_loader, criteria, None, device)
     logger.info(
         "TEST  loss=%.4f  bal_acc=%.4f  kappa=%.4f  "
         "F1[good=%.3f  unsure=%.3f  poor=%.3f]",
         test_m["loss"], test_m["bal_acc"], test_m["kappa"],
         test_m["f1_good"], test_m["f1_unsure"], test_m["f1_poor"],
     )
+    logger.info("TEST per-plane bal_acc: %s", "  ".join(
+        f"{n}={test_m[f'bal_acc_{n}']:.3f}" for n in PLANES if f"bal_acc_{n}" in test_m))
     for name, val in test_m.items():
         writer.add_scalar(f"test/{name}", val, 0)
 
