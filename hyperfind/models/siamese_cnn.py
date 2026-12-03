@@ -70,6 +70,16 @@ class SiameseMILCNN(nn.Module):
         Hidden dim of the attention MLP.
     dropout : float
         Dropout before the final classifier.
+    aux_heads : bool
+        Add one small linear classifier per orientation on that orientation's
+        pooled embedding.  They are trained on the per-orientation QC labels
+        (``quality_AXI/COR/SAG_T2``) and give the fusion head a per-orientation
+        learning signal.  The main (fused) prediction path is unchanged.
+    fusion_head : bool
+        If False, the fusion head is not built and the overall prediction is the
+        worst (max) of the three per-orientation predictions.  Requires
+        ``aux_heads=True``; ``forward`` then needs ``return_aux=True`` and
+        returns ``logits=None``.
     """
 
     def __init__(
@@ -79,8 +89,14 @@ class SiameseMILCNN(nn.Module):
         embed_dim: int = 512,
         attention_hidden: int = 128,
         dropout: float = 0.3,
+        aux_heads: bool = False,
+        fusion_head: bool = True,
     ):
         super().__init__()
+        if not fusion_head and not aux_heads:
+            raise ValueError("fusion_head=False requires aux_heads=True")
+        self.use_aux_heads = aux_heads
+        self.use_fusion_head = fusion_head
 
         # ── shared backbone ───────────────────────────────────────────────────
         weights = MobileNet_V2_Weights.IMAGENET1K_V1 if pretrained else None
@@ -104,12 +120,21 @@ class SiameseMILCNN(nn.Module):
 
         # ── fusion + classification head ──────────────────────────────────────
         fused_dim = _BACKBONE_OUT_DIM * 3   # concat of three orientation embeddings
-        self.head = nn.Sequential(
-            nn.Linear(fused_dim, embed_dim),
-            nn.ReLU(inplace=True),
-            nn.Dropout(dropout),
-            nn.Linear(embed_dim, N_CLASSES),
-        )
+        if fusion_head:
+            self.head = nn.Sequential(
+                nn.Linear(fused_dim, embed_dim),
+                nn.ReLU(inplace=True),
+                nn.Dropout(dropout),
+                nn.Linear(embed_dim, N_CLASSES),
+            )
+
+        # ── auxiliary per-orientation heads (axial, coronal, sagittal) ────────
+        if aux_heads:
+            self.aux_heads = nn.ModuleDict({
+                ori: nn.Sequential(nn.Dropout(dropout),
+                                   nn.Linear(_BACKBONE_OUT_DIM, N_CLASSES))
+                for ori in ("axial", "coronal", "sagittal")
+            })
 
     # ── forward ───────────────────────────────────────────────────────────────
 
@@ -132,13 +157,22 @@ class SiameseMILCNN(nn.Module):
         axial:    torch.Tensor,   # (N_ax,  3, H, W)
         coronal:  torch.Tensor,   # (N_cor, 3, H, W)
         sagittal: torch.Tensor,   # (N_sag, 3, H, W)
-    ) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
+        return_aux: bool = False,
+    ):
         """
         Returns
         -------
         logits  : (3,)
         attn    : {"axial": (N_ax,), "coronal": (N_cor,), "sagittal": (N_sag,)}
+        aux     : (3, 3) per-orientation logits, rows ordered
+                  [axial, coronal, sagittal].  Only returned when
+                  ``return_aux=True`` (requires ``aux_heads=True``).
         """
+        if return_aux and not self.use_aux_heads:
+            raise ValueError("return_aux=True requires SiameseMILCNN(aux_heads=True)")
+        if not self.use_fusion_head and not return_aux:
+            raise ValueError("fusion_head=False: call with return_aux=True "
+                             "(overall prediction = worst of the per-orientation outputs)")
         # Embed all slices per orientation
         H_ax  = self._embed_bag(axial)
         H_cor = self._embed_bag(coronal)
@@ -150,14 +184,24 @@ class SiameseMILCNN(nn.Module):
         emb_sag, attn_sag = self.mil_sagittal(H_sag)
 
         # Fuse orientations
-        fused  = torch.cat([emb_ax, emb_cor, emb_sag], dim=0)   # (3×1280,)
-        logits = self.head(fused)                                 # (3,)
+        if self.use_fusion_head:
+            fused  = torch.cat([emb_ax, emb_cor, emb_sag], dim=0)   # (3×1280,)
+            logits = self.head(fused)                                 # (3,)
+        else:
+            logits = None
 
         attn = {
             "axial":    attn_ax,
             "coronal":  attn_cor,
             "sagittal": attn_sag,
         }
+        if return_aux:
+            aux = torch.stack([
+                self.aux_heads["axial"](emb_ax),
+                self.aux_heads["coronal"](emb_cor),
+                self.aux_heads["sagittal"](emb_sag),
+            ])                                                    # (3 orientations, 3 classes)
+            return logits, attn, aux
         return logits, attn
 
     # ── convenience ───────────────────────────────────────────────────────────
@@ -168,11 +212,18 @@ class SiameseMILCNN(nn.Module):
         coronal: torch.Tensor,
         sagittal: torch.Tensor,
     ) -> tuple[int, dict[str, torch.Tensor]]:
-        """Single-scan inference. Returns (class_index, attention_dict)."""
+        """Single-scan inference. Returns (class_index, attention_dict).
+
+        Without a fusion head the class is the worst of the per-orientation
+        predictions.
+        """
         self.eval()
         with torch.no_grad():
-            logits, attn = self(axial, coronal, sagittal)
-            return int(logits.argmax().item()), attn
+            if self.use_fusion_head:
+                logits, attn = self(axial, coronal, sagittal)
+                return int(logits.argmax().item()), attn
+            _, attn, aux = self(axial, coronal, sagittal, return_aux=True)
+            return int(aux.argmax(dim=1).max().item()), attn
 
     def n_trainable_params(self) -> int:
         return sum(p.numel() for p in self.parameters() if p.requires_grad)

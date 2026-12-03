@@ -53,12 +53,21 @@ RAW_TO_INT: dict[str, int] = {
     "borderline":  1,
     "failed":      2,
     "poor":        2,
+    "bad":         2,       # per-orientation columns use good / unsure / bad
 }
 INT_TO_STR: dict[int, str] = {0: "Good", 1: "Unsure/Borderline", 2: "Poor"}
 N_CLASSES = 3
 
 # Default column name for the overall QC label in the Excel files
 QC_COL = "QC_all_T2"
+
+# Per-orientation QC columns (good / unsure / bad); -1 marks "no label"
+ORI_QC_COLS: dict[str, str] = {
+    "axi": "quality_AXI_T2",
+    "cor": "quality_COR_T2",
+    "sag": "quality_SAG_T2",
+}
+IGNORE_LABEL = -1
 
 # Wave directory → dataset name
 WAVE_TO_DATASET: dict[str, str] = {
@@ -245,6 +254,7 @@ class SwoopDataset:
         require_all_orientations: bool = True,
         max_scans: Optional[int] = None,
         subset_seed: int = 42,
+        orientation_qc_cols: Optional[dict[str, str]] = None,
     ):
         self.data_root = Path(data_root)
         self.qc_col = qc_col
@@ -287,6 +297,26 @@ class SwoopDataset:
         label_lookup: dict[str, int] = dict(
             zip(labels_df["scan_name"], labels_df["label"])
         )
+
+        # Per-orientation labels (axi / cor / sag), IGNORE_LABEL where absent
+        ori_cols = {**ORI_QC_COLS, **(orientation_qc_cols or {})}
+        ori_lookup: dict[str, dict[str, int]] = {}
+        for ori, col in ori_cols.items():
+            if col not in labels_df.columns:
+                logger.warning(
+                    "Per-orientation column '%s' not found; %s labels will be "
+                    "missing (auxiliary per-orientation training disabled for it).",
+                    col, ori,
+                )
+                ori_lookup[ori] = {}
+                continue
+            parsed_ori = {}
+            for name, raw in zip(labels_df["scan_name"], labels_df[col]):
+                try:
+                    parsed_ori[name] = _normalise_label(raw)
+                except ValueError:
+                    parsed_ori[name] = IGNORE_LABEL
+            ori_lookup[ori] = parsed_ori
 
         # ── discover scan directories ─────────────────────────────────────────
         records = []
@@ -340,6 +370,10 @@ class SwoopDataset:
                         "sag_path":       paths["sag"],
                         "cor_path":       paths["cor"],
                         "label":          label_lookup[scan_name],
+                        **{
+                            f"label_{ori}": ori_lookup[ori].get(scan_name, IGNORE_LABEL)
+                            for ori in ORI_QC_COLS
+                        },
                     }
                 )
 
@@ -355,6 +389,22 @@ class SwoopDataset:
                 "No scans loaded.  Check data_root and label_files paths, "
                 "and that scan_name values match directory names."
             )
+
+        # Sanity check: the overall label is expected to be the worst of the
+        # per-orientation labels (true for 100% of the Khula labels inspected).
+        ori_df = self.df[[f"label_{o}" for o in ORI_QC_COLS]]
+        complete = (ori_df != IGNORE_LABEL).all(axis=1)
+        if complete.any():
+            mismatch = int((ori_df[complete].max(axis=1) != self.df.loc[complete, "label"]).sum())
+            if mismatch:
+                logger.warning(
+                    "%d of %d scans have an overall label that is not the worst of "
+                    "their per-orientation labels.", mismatch, int(complete.sum()),
+                )
+        for o in ORI_QC_COLS:
+            n_missing = int((self.df[f"label_{o}"] == IGNORE_LABEL).sum())
+            if n_missing:
+                logger.info("%d scans have no %s per-orientation label.", n_missing, o)
 
         # Log class distribution
         counts = self.df["label"].value_counts().sort_index()
