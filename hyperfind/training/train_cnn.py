@@ -46,7 +46,7 @@ from hyperfind.data.swoop_dataset import (
     N_CLASSES,
     SwoopDataset as BIDSDataset,
 )
-from hyperfind.data.synthetic import attach_native_orientations, load_synthetic_rows
+from hyperfind.data.synthetic import load_synthetic_rows
 from hyperfind.data.slice_dataset import SliceBagDataset, make_loader
 from hyperfind.models.siamese_cnn import SiameseMILCNN
 from hyperfind.training.losses import HyperfindLoss
@@ -305,8 +305,6 @@ def main(cfg: dict):
         synth_df = load_synthetic_rows(
             synth_tsv, train_participants=train_bids.df["participant_id"].unique()
         )
-        # Model B needs all three planes: borrow the source scan's real cor/sag volumes
-        synth_df = attach_native_orientations(synth_df, train_bids.df)
         train_bids.df = pd.concat([train_bids.df, synth_df], ignore_index=True)
         logger.info(
             "Added %d synthetic Poor scans; total train=%d",

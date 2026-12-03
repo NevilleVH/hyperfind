@@ -127,7 +127,7 @@ python -m hyperfind.training.train_resnet3d --config configs/resnet3d.yaml confi
 
 ### Synthetic Poor scans
 
-Poor scans are rare. `scripts/generate_synthetic.py` creates extra Poor training examples by corrupting the axial volume of Good scans in k-space (inter-shot rigid motion → ghosting/banding, intra-scan drift → blurring) and writes the NIfTIs plus a label TSV. Each source scan gets its own reproducible random seed, so corruptions differ between scans. The script also compares IQM distributions of real and synthetic Poor scans (Bhattacharyya coefficient) as a realism check.
+Poor scans are rare. `scripts/generate_synthetic.py` creates extra Poor training examples from Good scans by simulating motion in 3-D k-space on a native volume (lines of k-space taken from rigidly moved copies of the volume → ghosting/banding, after ArtifactID; plus optional intra-scan drift → blurring). The axial, coronal and sagittal scans are separate acquisitions, so each synthetic scan corrupts **one** plane and keeps the source scan's real files for the other two; its labels are Poor for that plane and Good for the others. The phase-encode axis is drawn at random per volume (the Swoop's real direction is unconfirmed; set `corruption.phase_encode_axis`, per orientation if needed, once known). Each source scan and orientation gets its own reproducible random seed. The script also compares IQM distributions of real and synthetic Poor scans per orientation (Bhattacharyya coefficient) as a realism check.
 
 ```bash
 python -m scripts.generate_synthetic --config configs/synthetic.yaml     # run from the repo root
@@ -140,7 +140,7 @@ data:
   synthetic_label_file: data/synthetic_poor/synthetic_labels.tsv
 ```
 
-For Model B a synthetic scan keeps its corrupted axial volume and borrows its source scan's real coronal and sagittal volumes (labels: axial Poor, coronal and sagittal Good).
+Synthetic rows are complete scans (axial, coronal and sagittal paths plus per-orientation labels), so Model B uses them like real ones. Model C sees only the axial volume, so it skips synthetic scans whose corrupted plane is coronal or sagittal.
 
 Synthetic scans are added to the **training set only**, and only those whose *source participant* is in the training split are used: a synthetic scan is a corrupted copy of a real one, so using copies of validation or test children would leak. A configured `synthetic_label_file` that does not exist is an error, not a silent skip.
 

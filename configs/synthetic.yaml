@@ -16,31 +16,47 @@ data:
   # max_scans: 40
 
 corruption:
-  # Which motion model to simulate:
-  #   "inter_shot"  — bulk rigid motion between readouts (ghosting/banding)
+  # Which motion model to simulate (see hyperfind/data/kspace_corruption.py):
+  #   "inter_shot"  — k-space lines taken from rigidly moved copies of the volume
+  #                   (ghosting/banding; after ArtifactID)
   #   "intra_scan"  — continuous drift (blurring)
   #   "both"        — apply both sequentially
   corruption_type: both
 
-  # Phase-encode axis (0=x, 1=y) — update once Swoop PE direction confirmed
-  phase_encode_axis: 1
+  # Which native acquisitions to corrupt.  The three orientations are separate scans,
+  # so each synthetic scan corrupts exactly ONE plane and keeps the source scan's real
+  # files for the others.  One synthetic scan per (Good scan, orientation, n_synthetic).
+  orientations: [axi, cor, sag]
+
+  # Phase-encode axis (array axis of the volume: 0, 1 or 2), or "random" to draw one of
+  # the two in-plane axes per volume.  Swoop's real direction is unconfirmed; once known,
+  # give one value per orientation, e.g.  phase_encode_axis: {axi: 0, cor: 2, sag: 1}
+  phase_encode_axis: random
 
   # Fraction of PE lines affected (0–1). Controls artefact severity.
   # Start conservative (0.10–0.20); increase if synthetic scans look too mild.
   corruption_fraction: 0.20
 
-  # Inter-shot only: max rigid shift in voxels
-  max_shift_voxels: 4
+  # Fraction of lines either side of the k-space centre that are never corrupted
+  centre_fraction: 0.04
 
-  # Inter-shot only: max in-plane rotation in degrees
-  max_rotation_deg: 3.0
+  # Corrupted lines are drawn from this many rigidly moved copies of the volume
+  n_motion_states: 2
+
+  # Each moved copy: in-plane translation per axis (mm) and in-plane rotation (deg),
+  # random sign, magnitude between 0.5x and 1x of these maxima
+  max_shift_mm: 6.0
+  max_rotation_deg: 5.0
+
+  # "random": lines scattered over k-space.  "sequential": one contiguous block
+  # (the subject moves part-way through the scan)
+  line_order: random
 
   # Intra-scan only: max accumulated phase error in radians
   # Higher = more blurring. Typical range: 0.5–2.5 rad
   drift_max_phase_rad: 1.5
 
-  # Number of synthetic Poor volumes to generate per Good source scan
-  # Set to balance classes: n_synthetic = (n_good - n_poor) / n_good
+  # Synthetic Poor volumes per Good source scan and orientation
   n_synthetic: 1
 
 output:

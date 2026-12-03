@@ -1,215 +1,220 @@
 """
-K-space motion corruption for synthetic Poor scan generation.
+3-D k-space motion corruption for synthetic Poor scan generation.
 
-Two corruption types are implemented, both operating on 2D Cartesian
-k-space slice by slice (consistent with typical Swoop acquisition):
+Each Swoop orientation (AXI, COR, SAG) is a separate acquisition, so motion in
+one does not affect the others.  Corruption is therefore applied to ONE native
+volume at a time, in that volume's own frame; the generator script decides which
+orientation(s) to corrupt and leaves the others untouched.
 
-Type A — Inter-shot (bulk rigid) motion
-  A random subset of phase-encode lines are replaced with lines from a
-  rigidly-shifted version of the slice.  Produces discrete ghosting and
-  banding artefacts — the classic motion stripe pattern.
+Motion model (after Manso Jimeno et al., "ArtifactID", Magn Reson Imaging 2022,
+which mixes k-space lines from rotated and translated copies of a volume; this is
+a re-implementation of the idea, not their code)
 
-Type B — Intra-scan (continuous drift) motion
-  A smoothly varying phase ramp is applied across phase-encode lines,
-  simulating gradual patient movement during the acquisition.  Produces
-  blurring and low-frequency ghosting rather than discrete stripes.
+  "inter_shot"  The 3-D k-space of the volume is built from several motion
+                states.  State 0 is the original; states 1..M are rigidly
+                moved copies (in-plane rotation about the slice axis plus
+                in-plane translation, sampled in mm).  A fraction of the
+                phase-encode (PE) lines is taken from the moved copies, the
+                central lines of k-space are always kept from the original.
+                Gives ghosting / banding along the PE axis.
 
-Both types can be applied together.
+  "intra_scan"  A smooth phase ramp over a contiguous block of PE lines
+                (gradual drift).  Gives blurring and low-frequency ghosting.
 
-All three design decisions are configurable:
-  1. phase_encode_axis  — which k-space axis is the PE direction
-                          (0=x, 1=y; set to match Swoop acquisition)
-  2. corruption_fraction — fraction of PE lines affected (controls severity)
-  3. n_synthetic         — how many synthetic volumes to generate per call
+  "both"        inter_shot followed by intra_scan.
 
-Reference
----------
-Shaw et al. (2019) "MRI k-Space Motion Artefact Augmentation: Model
-Robustness and Task-Specific Uncertainty." MIDL 2019.
+Assumptions you may need to revisit
+  * PE axis: unknown for Swoop, so by default it is drawn at random per volume
+    from the two in-plane axes.  Set ``phase_encode_axis`` (one value, or one
+    per orientation) once it is known.
+  * Cartesian k-space, 3-D FFT.  If the Swoop T2 is a 2-D multi-slice
+    acquisition, a per-slice model would be more faithful.
+  * In-plane voxels are assumed isotropic when rotating.
 """
 
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass, field
+import math
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
+from typing import Literal, Union
 
 import nibabel as nib
 import numpy as np
+from scipy import ndimage
 
 logger = logging.getLogger(__name__)
 
 CorruptionType = Literal["inter_shot", "intra_scan", "both"]
+LineOrder = Literal["random", "sequential"]
 
 
 @dataclass
 class CorruptionConfig:
     """
-    All configurable parameters for k-space corruption.
-
     Parameters
     ----------
     corruption_type : "inter_shot" | "intra_scan" | "both"
-        Which motion model to simulate.
-    phase_encode_axis : 0 | 1
-        K-space axis corresponding to the phase-encode direction.
-        0 = first spatial axis (left-right for standard axial),
-        1 = second spatial axis (anterior-posterior).
-        Set to match the Swoop's actual PE direction once confirmed.
+    phase_encode_axis : 0 | 1 | 2 | "random"
+        Array axis of the volume that is the PE direction.  "random" draws one
+        of the two in-plane axes (not the slice axis) per volume.
     corruption_fraction : float
-        Fraction of PE lines to corrupt (0–1).  Controls severity.
-        Suggested range: 0.05–0.40.  Values >0.5 produce unrealistically
-        severe artefacts.
-    max_shift_voxels : int
-        Inter-shot only.  Maximum rigid shift (in voxels) of the motion
-        state used to replace corrupted lines.
-    max_rotation_deg : float
-        Inter-shot only.  Maximum in-plane rotation (degrees) of the
-        motion state.
+        Fraction of PE lines replaced (inter_shot) / ramped (intra_scan).
+    centre_fraction : float
+        Fraction of lines either side of the k-space centre always kept from
+        the original (keeps the overall contrast, as in ArtifactID).
+    n_motion_states : int
+        Number of moved copies the corrupted lines are drawn from.
+    max_shift_mm, max_rotation_deg : float
+        Each state's translation (per in-plane axis, mm) and in-plane rotation
+        are drawn with a random sign and a magnitude in [0.5, 1] x max, so every
+        state is a visible movement.
+    line_order : "random" | "sequential"
+        "random": corrupted lines scattered across k-space (ArtifactID).
+        "sequential": one contiguous block of lines, as when the subject moves
+        part-way through the acquisition; the state changes within the block.
     drift_max_phase_rad : float
-        Intra-scan only.  Maximum accumulated phase error (radians) at
-        the last PE line.  Controls blur severity.
+        intra_scan only: phase accumulated at the end of the drifting block.
     n_synthetic : int
-        Number of synthetic volumes to generate per input volume.
+        Corrupted volumes per source volume.
     seed : int | None
-        Random seed for reproducibility.  None = non-deterministic.
     """
     corruption_type:      CorruptionType = "both"
-    phase_encode_axis:    int            = 1       # update once PE dir confirmed
+    phase_encode_axis:    Union[int, str] = "random"
     corruption_fraction:  float          = 0.20
-    max_shift_voxels:     int            = 4
-    max_rotation_deg:     float          = 3.0
+    centre_fraction:      float          = 0.04
+    n_motion_states:      int            = 2
+    max_shift_mm:         float          = 6.0
+    max_rotation_deg:     float          = 5.0
+    line_order:           LineOrder      = "random"
     drift_max_phase_rad:  float          = 1.5
     n_synthetic:          int            = 1
     seed:                 int | None     = None
 
-
-# ── low-level k-space helpers ─────────────────────────────────────────────────
-
-def _fft2_slice(sl: np.ndarray) -> np.ndarray:
-    """2D FFT of a real slice → complex k-space (centred)."""
-    return np.fft.fftshift(np.fft.fft2(sl))
-
-
-def _ifft2_slice(ksl: np.ndarray) -> np.ndarray:
-    """Inverse FFT → real magnitude image."""
-    return np.abs(np.fft.ifft2(np.fft.ifftshift(ksl)))
-
-
-def _rigid_shift_slice(sl: np.ndarray, dx: float, dy: float) -> np.ndarray:
-    """
-    Apply a sub-voxel rigid shift to a 2D slice using phase ramps in k-space
-    (equivalent to a linear phase shift — exact for Cartesian sampling).
-    """
-    k = _fft2_slice(sl)
-    nx, ny = sl.shape
-    kx = np.fft.fftshift(np.fft.fftfreq(nx))
-    ky = np.fft.fftshift(np.fft.fftfreq(ny))
-    KX, KY = np.meshgrid(kx, ky, indexing="ij")
-    phase_ramp = np.exp(-2j * np.pi * (dx * KX + dy * KY))
-    return np.abs(np.fft.ifft2(np.fft.ifftshift(k * phase_ramp)))
+    def __post_init__(self):
+        if self.corruption_type not in ("inter_shot", "intra_scan", "both"):
+            raise ValueError(f"unknown corruption_type {self.corruption_type!r}")
+        if self.line_order not in ("random", "sequential"):
+            raise ValueError(f"unknown line_order {self.line_order!r}")
+        if not 0.0 < self.corruption_fraction <= 1.0:
+            raise ValueError("corruption_fraction must be in (0, 1]")
+        if self.n_motion_states < 1:
+            raise ValueError("n_motion_states must be >= 1")
+        if self.phase_encode_axis != "random" and int(self.phase_encode_axis) not in (0, 1, 2):
+            raise ValueError("phase_encode_axis must be 0, 1, 2 or 'random'")
 
 
-def _rotate_slice(sl: np.ndarray, angle_deg: float) -> np.ndarray:
-    """Rotate a 2D slice by angle_deg using scipy (nearest-neighbour in k-space
-    is not ideal; this applies rotation in image space before FFT)."""
-    from scipy.ndimage import rotate as scipy_rotate
-    return scipy_rotate(sl, angle_deg, reshape=False, order=1, mode="nearest")
+# ── helpers ───────────────────────────────────────────────────────────────────
+
+def resolve_pe_axis(pe: Union[int, str], slice_axis: int, rng: np.random.Generator) -> int:
+    """PE array axis for one volume ("random" → one of the in-plane axes)."""
+    if pe == "random":
+        return int(rng.choice([a for a in range(3) if a != slice_axis]))
+    return int(pe)
 
 
-# ── inter-shot corruption ─────────────────────────────────────────────────────
+def _signed_magnitude(rng: np.random.Generator, maximum: float) -> float:
+    if maximum <= 0:
+        return 0.0
+    return float(rng.choice([-1.0, 1.0]) * rng.uniform(0.5, 1.0) * maximum)
 
-def _corrupt_intershot(
-    sl: np.ndarray,
-    pe_axis: int,
-    corruption_fraction: float,
-    max_shift: int,
+
+def _moved_copy(
+    arr: np.ndarray,
+    slice_axis: int,
+    zooms: tuple[float, float, float],
+    max_shift_mm: float,
     max_rotation_deg: float,
     rng: np.random.Generator,
 ) -> np.ndarray:
+    """A rigidly moved copy of ``arr``: in-plane rotation + in-plane translation (zero fill)."""
+    a, b = [ax for ax in range(3) if ax != slice_axis]
+    moved = ndimage.rotate(
+        arr, _signed_magnitude(rng, max_rotation_deg), axes=(a, b),
+        reshape=False, order=1, mode="constant", cval=0.0,
+    )
+    shift = [0.0, 0.0, 0.0]
+    for ax in (a, b):
+        shift[ax] = _signed_magnitude(rng, max_shift_mm) / float(zooms[ax])
+    return ndimage.shift(moved, shift, order=1, mode="constant", cval=0.0)
+
+
+def _line_states(n_lines: int, cfg: CorruptionConfig, rng: np.random.Generator) -> np.ndarray:
     """
-    Replace a random subset of PE lines with lines from a randomly
-    shifted/rotated version of the slice.
-
-    Parameters
-    ----------
-    sl : (H, W) float32
-    pe_axis : 0 or 1  (which axis is phase-encode)
-
-    Returns
-    -------
-    corrupted slice : (H, W) float32
+    Motion state of every PE line (index along the centred k-space axis).
+    0 = original; 1..M = moved copies.  The central lines are always 0.
     """
-    n_lines = sl.shape[pe_axis]
-    n_corrupt = max(1, int(round(n_lines * corruption_fraction)))
+    states = np.zeros(n_lines, dtype=int)
+    n_centre = int(math.ceil(n_lines * cfg.centre_fraction))
+    idx = np.arange(n_lines)
+    protected = (idx >= n_lines // 2 - n_centre) & (idx < n_lines // 2 + n_centre)
+    n_corrupt = max(1, int(round(n_lines * cfg.corruption_fraction)))
+    M = cfg.n_motion_states
 
-    # Random motion state
-    dx = rng.uniform(-max_shift, max_shift)
-    dy = rng.uniform(-max_shift, max_shift)
-    angle = rng.uniform(-max_rotation_deg, max_rotation_deg)
-
-    # Build the motion-corrupted version of this slice
-    sl_moved = _rotate_slice(sl, angle)
-    sl_moved = _rigid_shift_slice(sl_moved, dx, dy)
-
-    # K-space of original and motion-corrupted slice
-    k_orig  = _fft2_slice(sl.astype(np.float64))
-    k_moved = _fft2_slice(sl_moved.astype(np.float64))
-
-    # Randomly select PE lines to replace
-    corrupt_lines = rng.choice(n_lines, size=n_corrupt, replace=False)
-
-    k_hybrid = k_orig.copy()
-    if pe_axis == 0:
-        k_hybrid[corrupt_lines, :] = k_moved[corrupt_lines, :]
+    if cfg.line_order == "random":
+        candidates = idx[~protected]
+        chosen = rng.choice(candidates, size=min(n_corrupt, len(candidates)), replace=False)
+        states[chosen] = rng.integers(1, M + 1, size=len(chosen))
     else:
-        k_hybrid[:, corrupt_lines] = k_moved[:, corrupt_lines]
+        n_corrupt = min(n_corrupt, n_lines)
+        start = int(rng.integers(0, n_lines - n_corrupt + 1))
+        window = np.arange(start, start + n_corrupt)
+        cuts = np.sort(rng.integers(0, n_corrupt, size=M - 1)) if M > 1 else np.array([], dtype=int)
+        states[window] = np.searchsorted(cuts, np.arange(n_corrupt), side="right") + 1
+        states[protected] = 0
+    return states
 
-    result = _ifft2_slice(k_hybrid).astype(np.float32)
-    return result
 
-
-# ── intra-scan corruption ─────────────────────────────────────────────────────
-
-def _corrupt_intrascan(
-    sl: np.ndarray,
+def _corrupt_intershot(
+    arr: np.ndarray,
     pe_axis: int,
-    corruption_fraction: float,
-    drift_max_phase_rad: float,
+    slice_axis: int,
+    zooms: tuple[float, float, float],
+    cfg: CorruptionConfig,
     rng: np.random.Generator,
 ) -> np.ndarray:
-    """
-    Apply a smooth phase ramp across a contiguous block of PE lines,
-    simulating gradual patient drift during acquisition.
+    """Build a hybrid 3-D k-space from the original and moved copies; return its magnitude."""
+    line_states = _line_states(arr.shape[pe_axis], cfg, rng)
+    k = np.fft.fftshift(np.fft.fftn(arr.astype(np.float64)))
 
-    The ramp starts at 0 and accumulates up to drift_max_phase_rad
-    over the corrupted window.
-    """
-    n_lines = sl.shape[pe_axis]
-    n_corrupt = max(1, int(round(n_lines * corruption_fraction)))
+    for s in range(1, cfg.n_motion_states + 1):
+        lines = np.flatnonzero(line_states == s)
+        if lines.size == 0:
+            continue
+        moved = _moved_copy(arr.astype(np.float64), slice_axis, zooms,
+                            cfg.max_shift_mm, cfg.max_rotation_deg, rng)
+        k_moved = np.fft.fftshift(np.fft.fftn(moved))
+        sel = [slice(None)] * 3
+        sel[pe_axis] = lines
+        k[tuple(sel)] = k_moved[tuple(sel)]
+        del k_moved, moved
 
-    # Random starting line for the drift window
-    start = rng.integers(0, n_lines - n_corrupt + 1)
-    end   = start + n_corrupt
+    return np.abs(np.fft.ifftn(np.fft.ifftshift(k))).astype(np.float32)
 
-    k = _fft2_slice(sl.astype(np.float64))
 
-    # Smooth phase ramp over the corrupted window
-    ramp = np.linspace(0, drift_max_phase_rad, n_corrupt)
-    # Random sign of drift
+def _corrupt_intrascan(
+    arr: np.ndarray,
+    pe_axis: int,
+    cfg: CorruptionConfig,
+    rng: np.random.Generator,
+) -> np.ndarray:
+    """Smooth phase ramp over a contiguous block of PE lines (gradual drift)."""
+    n = arr.shape[pe_axis]
+    n_corrupt = max(1, int(round(n * cfg.corruption_fraction)))
+    start = int(rng.integers(0, n - n_corrupt + 1))
+
+    ramp = np.linspace(0.0, cfg.drift_max_phase_rad, n_corrupt)
     if rng.random() < 0.5:
         ramp = -ramp
+    phase = np.ones(n, dtype=np.complex128)
+    phase[start:start + n_corrupt] = np.exp(1j * ramp)
+    shape = [1, 1, 1]
+    shape[pe_axis] = n
 
-    phase = np.exp(1j * ramp)   # (n_corrupt,)
-
-    if pe_axis == 0:
-        k[start:end, :] *= phase[:, np.newaxis]
-    else:
-        k[:, start:end] *= phase[np.newaxis, :]
-
-    result = _ifft2_slice(k).astype(np.float32)
-    return result
+    k = np.fft.fftshift(np.fft.fftn(arr.astype(np.float64)))
+    k *= phase.reshape(shape)
+    return np.abs(np.fft.ifftn(np.fft.ifftshift(k))).astype(np.float32)
 
 
 # ── volume-level corruption ───────────────────────────────────────────────────
@@ -218,50 +223,30 @@ def corrupt_volume(
     arr: np.ndarray,
     cfg: CorruptionConfig,
     rng: np.random.Generator,
+    slice_axis: int = 2,
+    zooms: tuple[float, float, float] = (1.0, 1.0, 1.0),
+    pe_axis: int | None = None,
 ) -> np.ndarray:
     """
-    Apply k-space corruption slice-by-slice to a 3D volume.
-
-    Operates on axial slices (z-axis = last dimension).  Each slice
-    gets independently sampled corruption parameters, simulating the
-    fact that motion can vary between slice acquisitions.
+    Corrupt one native 3-D volume.
 
     Parameters
     ----------
-    arr : (X, Y, Z) float32
-    cfg : CorruptionConfig
-
-    Returns
-    -------
-    corrupted : (X, Y, Z) float32
+    arr : (X, Y, Z) volume of a single acquisition.
+    slice_axis : through-plane axis of that acquisition (axial 2, coronal 1, sagittal 0).
+    zooms : voxel sizes in mm, used to turn translations in mm into voxels.
+    pe_axis : override of the PE axis; default resolves ``cfg.phase_encode_axis``.
     """
-    corrupted = np.empty_like(arr)
+    if arr.ndim != 3:
+        raise ValueError(f"expected a 3-D volume, got shape {arr.shape}")
+    pe = resolve_pe_axis(cfg.phase_encode_axis, slice_axis, rng) if pe_axis is None else int(pe_axis)
 
-    for z in range(arr.shape[2]):
-        sl = arr[:, :, z]
-
-        if cfg.corruption_type in ("inter_shot", "both"):
-            sl = _corrupt_intershot(
-                sl,
-                pe_axis=cfg.phase_encode_axis,
-                corruption_fraction=cfg.corruption_fraction,
-                max_shift=cfg.max_shift_voxels,
-                max_rotation_deg=cfg.max_rotation_deg,
-                rng=rng,
-            )
-
-        if cfg.corruption_type in ("intra_scan", "both"):
-            sl = _corrupt_intrascan(
-                sl,
-                pe_axis=cfg.phase_encode_axis,
-                corruption_fraction=cfg.corruption_fraction,
-                drift_max_phase_rad=cfg.drift_max_phase_rad,
-                rng=rng,
-            )
-
-        corrupted[:, :, z] = sl
-
-    return corrupted
+    out = arr.astype(np.float32)
+    if cfg.corruption_type in ("inter_shot", "both"):
+        out = _corrupt_intershot(out, pe, slice_axis, zooms, cfg, rng)
+    if cfg.corruption_type in ("intra_scan", "both"):
+        out = _corrupt_intrascan(out, pe, cfg, rng)
+    return np.clip(out, 0, None)
 
 
 # ── main generation function ──────────────────────────────────────────────────
@@ -271,38 +256,29 @@ def generate_synthetic_poor(
     cfg: CorruptionConfig,
     output_dir: Path,
     source_id: str,
+    slice_axis: int = 2,
+    tag: str = "",
 ) -> list[Path]:
     """
-    Generate cfg.n_synthetic synthetic Poor volumes from one Good source scan.
+    Generate ``cfg.n_synthetic`` corrupted copies of one native volume.
 
-    Parameters
-    ----------
-    source_img : nib.Nifti1Image
-        The original Good scan.
-    cfg : CorruptionConfig
-    output_dir : Path
-        Where to save the synthetic NIfTIs.
-    source_id : str
-        Identifier string used in output filenames (e.g. "sub-001_ses-3mo").
-
-    Returns
-    -------
-    List of paths to saved synthetic NIfTIs.
+    Files are named ``{source_id}_synth-poor{tag}_{i:03d}.nii.gz`` (``tag`` e.g.
+    "-cor" so that the three orientations of one scan do not collide).
     """
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
 
     arr = source_img.get_fdata(dtype=np.float32)
+    zooms = tuple(float(z) for z in source_img.header.get_zooms()[:3])
+    if len(zooms) < 3 or not all(np.isfinite(zooms)) or min(zooms) <= 0:
+        zooms = (1.0, 1.0, 1.0)
     rng = np.random.default_rng(cfg.seed)
     saved = []
 
     for i in range(cfg.n_synthetic):
-        corrupted = corrupt_volume(arr, cfg, rng)
-        # Clip negative values introduced by FFT magnitude reconstruction
-        corrupted = np.clip(corrupted, 0, None)
-
+        corrupted = corrupt_volume(arr, cfg, rng, slice_axis=slice_axis, zooms=zooms)
         out_img = nib.Nifti1Image(corrupted, source_img.affine, source_img.header)
-        fname = output_dir / f"{source_id}_synth-poor_{i+1:03d}.nii.gz"
+        fname = output_dir / f"{source_id}_synth-poor{tag}_{i + 1:03d}.nii.gz"
         nib.save(out_img, fname)
         saved.append(fname)
         logger.debug("Saved synthetic volume: %s", fname)

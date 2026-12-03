@@ -8,12 +8,17 @@ python -m scripts.generate_synthetic --config configs/synthetic.yaml   # run fro
 What it does
 ------------
 1. Load all Good scans from the Swoop dataset (W1_LF / W2_LF + QC label files)
-2. For each Good scan's axial volume generate cfg.n_synthetic corrupted copies
-   (each source scan gets its own seed, so corruptions differ between scans
-   but are reproducible)
-3. Save them as NIfTIs alongside a label TSV (qc_label = Poor)
-4. Optionally validate: compare IQM distributions of synthetic Poor
-   scans against real Poor scans and log the overlap to TensorBoard
+2. For each Good scan and each orientation in ``corruption.orientations`` (default
+   AXI, COR, SAG), corrupt that orientation's native volume in 3-D k-space
+   (hyperfind/data/kspace_corruption.py).  The three orientations are separate
+   acquisitions, so each synthetic scan has exactly ONE corrupted plane; its other
+   two planes point to the source scan's real files.  Each (scan, orientation)
+   gets its own seed, so runs are reproducible and corruptions differ.
+3. Save the corrupted NIfTIs plus a label TSV: overall label Poor, per-orientation
+   labels Poor for the corrupted plane and Good for the others
+4. Optionally validate: per orientation, compare IQM distributions of the
+   corrupted volumes against real scans that are Poor in that orientation and log
+   the overlap to TensorBoard
 
 To train on the result, set ``data.synthetic_label_file`` in the Model B / C
 config to the TSV.  Only synthetic scans whose source participant is in the
@@ -34,6 +39,7 @@ import numpy as np
 import pandas as pd
 from torch.utils.tensorboard import SummaryWriter
 
+from hyperfind.data.slice_dataset import DEFAULT_SLICE_AXES
 from hyperfind.data.swoop_dataset import SwoopDataset
 from hyperfind.data.kspace_corruption import CorruptionConfig, generate_synthetic_poor
 from hyperfind.features.iqm import FEATURE_NAMES, extract_iqms
@@ -45,6 +51,10 @@ logging.basicConfig(
     datefmt="%H:%M:%S",
 )
 logger = logging.getLogger(__name__)
+
+# orientation key -> native through-plane axis
+_ORI_AXES = {"axi": DEFAULT_SLICE_AXES["axial"], "cor": DEFAULT_SLICE_AXES["coronal"],
+             "sag": DEFAULT_SLICE_AXES["sagittal"]}
 
 
 # ── IQM overlap validation ────────────────────────────────────────────────────
@@ -118,43 +128,62 @@ def main(cfg: dict):
     logger.info("Real Poor scans (for validation):    %d", len(poor_df))
 
     # ── corruption config ─────────────────────────────────────────────────────
-    cc = cfg["corruption"]
-    corruption_cfg = CorruptionConfig(
-        corruption_type=cc.get("corruption_type", "both"),
-        phase_encode_axis=cc.get("phase_encode_axis", 1),
-        corruption_fraction=cc.get("corruption_fraction", 0.20),
-        max_shift_voxels=cc.get("max_shift_voxels", 4),
-        max_rotation_deg=cc.get("max_rotation_deg", 3.0),
-        drift_max_phase_rad=cc.get("drift_max_phase_rad", 1.5),
-        n_synthetic=cc.get("n_synthetic", 1),
-        seed=seed,
+    cc = dict(cfg["corruption"])
+    orientations = list(cc.pop("orientations", ["axi", "cor", "sag"]))
+    bad = [o for o in orientations if o not in _ORI_AXES]
+    if bad:
+        raise ValueError(f"corruption.orientations must be from {list(_ORI_AXES)}, got {bad}")
+    pe_cfg = cc.pop("phase_encode_axis", "random")
+    pe_per_ori = (
+        {o: pe_cfg.get(o, "random") for o in _ORI_AXES} if isinstance(pe_cfg, dict)
+        else {o: pe_cfg for o in _ORI_AXES}
     )
-    logger.info("Corruption config: %s", corruption_cfg)
+    known = {f.name for f in dataclasses.fields(CorruptionConfig)} - {"seed", "phase_encode_axis"}
+    unknown = sorted(set(cc) - known)
+    if unknown:
+        raise ValueError(f"Unknown corruption setting(s): {unknown}. Valid: {sorted(known)}")
+    base_cfg = CorruptionConfig(phase_encode_axis="random", seed=seed, **cc)
+    logger.info("Corruption config: %s | orientations=%s | phase_encode_axis=%s",
+                base_cfg, orientations, pe_per_ori)
 
     # ── generate ──────────────────────────────────────────────────────────────
     new_rows = []
     for idx, row in good_df.iterrows():
-        img = nib.load(row["axi_path"])
         source_id = row["scan_name"]            # unique per scan, e.g. 191_11173897_3M
 
-        saved_paths = generate_synthetic_poor(
-            source_img=img,
-            cfg=dataclasses.replace(corruption_cfg, seed=_scan_seed(seed, source_id)),
-            output_dir=out_dir,
-            source_id=source_id,
-        )
+        for ori in orientations:
+            img = nib.load(row[f"{ori}_path"])
+            ori_cfg = dataclasses.replace(
+                base_cfg,
+                seed=_scan_seed(seed, f"{source_id}|{ori}"),
+                phase_encode_axis=pe_per_ori[ori],
+            )
+            saved_paths = generate_synthetic_poor(
+                source_img=img,
+                cfg=ori_cfg,
+                output_dir=out_dir,
+                source_id=source_id,
+                slice_axis=_ORI_AXES[ori],
+                tag=f"-{ori}",
+            )
 
-        for path in saved_paths:
-            new_rows.append({
-                "scan_name":      path.name.removesuffix(".nii.gz"),   # unique
-                "participant_id": row["participant_id"],
-                "study_id":       row["study_id"],
-                "timepoint":      row["timepoint"],
-                "dataset":        row["dataset"],
-                "qc_label":       "Poor",
-                "axi_path":       str(path),
-                "source_scan":    source_id,
-            })
+            for path in saved_paths:
+                paths = {o: str(row[f"{o}_path"]) for o in _ORI_AXES}
+                paths[ori] = str(path)           # the corrupted plane; the rest stay real
+                new_rows.append({
+                    "scan_name":      path.name.removesuffix(".nii.gz"),   # unique
+                    "participant_id": row["participant_id"],
+                    "study_id":       row["study_id"],
+                    "timepoint":      row["timepoint"],
+                    "dataset":        row["dataset"],
+                    "qc_label":       "Poor",                        # worst of the planes
+                    "axi_path":       paths["axi"],
+                    "cor_path":       paths["cor"],
+                    "sag_path":       paths["sag"],
+                    **{f"qc_{o}": ("Poor" if o == ori else "Good") for o in _ORI_AXES},
+                    "corrupted_orientation": ori,
+                    "source_scan":    source_id,
+                })
 
         if (idx + 1) % 10 == 0:
             logger.info("  Generated %d / %d source scans...", idx + 1, len(good_df))
@@ -167,49 +196,59 @@ def main(cfg: dict):
     synth_df.to_csv(label_tsv, sep="\t", index=False)
     logger.info("Synthetic label TSV saved to: %s", label_tsv)
 
-    # ── IQM validation ────────────────────────────────────────────────────────
-    if cfg.get("validate_iqms", True) and len(poor_df) > 0:
+    # ── IQM validation (per orientation) ──────────────────────────────────────
+    if cfg.get("validate_iqms", True) and len(synth_df) > 0:
         logger.info("Extracting IQMs for validation...")
 
-        def _iqms_for_rows(rows_df):
+        def _iqms(paths):
             feats = []
-            for _, row in rows_df.iterrows():
+            for p in paths:
                 try:
-                    arr = nib.load(row["axi_path"]).get_fdata(dtype=np.float32)
-                    feats.append(extract_iqms(arr))
+                    feats.append(extract_iqms(nib.load(p).get_fdata(dtype=np.float32)))
                 except Exception as e:
-                    logger.warning("IQM extraction failed for %s: %s", row["axi_path"], e)
+                    logger.warning("IQM extraction failed for %s: %s", p, e)
             return np.vstack(feats) if feats else np.empty((0, len(FEATURE_NAMES)))
 
-        real_poor_iqms  = _iqms_for_rows(poor_df)
-
-        # Sample up to 100 synthetic scans for validation (speed)
-        sample_df = synth_df.sample(min(100, len(synth_df)), random_state=42)
-        synth_poor_iqms = _iqms_for_rows(sample_df)
-
-        if real_poor_iqms.shape[0] > 0 and synth_poor_iqms.shape[0] > 0:
-            overlap = _iqm_overlap(real_poor_iqms, synth_poor_iqms)
-
+        per_ori, all_bc = {}, []
+        for ori in orientations:
+            # real scans that are Poor in this plane; without per-orientation labels,
+            # fall back to overall-Poor scans for the axial plane only
+            real = ds.df[ds.df[f"label_{ori}"] == 2]
+            if real.empty and ori == "axi" and (ds.df["label_axi"] < 0).all():
+                real = poor_df
+            synth = synth_df[synth_df["corrupted_orientation"] == ori]
+            if real.empty or synth.empty:
+                logger.warning("No real Poor %s scans or no synthetic ones: skipping validation.", ori)
+                continue
+            real_iqms = _iqms(real[f"{ori}_path"])
+            synth_iqms = _iqms(synth.sample(min(100, len(synth)), random_state=42)[f"{ori}_path"])
+            if real_iqms.shape[0] == 0 or synth_iqms.shape[0] == 0:
+                continue
+            overlap = _iqm_overlap(real_iqms, synth_iqms)
             mean_bc = float(np.mean(list(overlap.values())))
-            logger.info("Mean Bhattacharyya coefficient: %.3f  (1=identical, 0=no overlap)", mean_bc)
-            writer.add_scalar("validation/mean_bhattacharyya", mean_bc, 0)
-
-            for name, bc in sorted(overlap.items(), key=lambda kv: kv[1]):
-                writer.add_scalar(f"validation/bc_{name}", bc, 0)
-                logger.info("  %-35s BC=%.3f", name, bc)
-
-            # Save full overlap report
-            report_path = out_dir / "iqm_overlap_report.json"
-            with open(report_path, "w") as f:
-                json.dump({"mean_bhattacharyya": mean_bc, "per_feature": overlap}, f, indent=2)
-            logger.info("IQM overlap report saved to: %s", report_path)
-
+            per_ori[ori] = {"mean_bhattacharyya": mean_bc, "per_feature": overlap,
+                            "n_real": int(real_iqms.shape[0]), "n_synthetic": int(synth_iqms.shape[0])}
+            all_bc.append(mean_bc)
+            writer.add_scalar(f"validation/mean_bhattacharyya_{ori}", mean_bc, 0)
+            logger.info("%s: mean Bhattacharyya coefficient %.3f (1=identical, 0=no overlap; "
+                        "n_real=%d)", ori, mean_bc, real_iqms.shape[0])
+            for name, bc in sorted(overlap.items(), key=lambda kv: kv[1])[:5]:
+                logger.info("    lowest: %-30s BC=%.3f", name, bc)
             if mean_bc < 0.5:
                 logger.warning(
-                    "Mean BC=%.3f is low — synthetic Poor scans may not resemble "
-                    "real Poor scans. Consider adjusting corruption_fraction or "
-                    "drift_max_phase_rad in the config.", mean_bc
-                )
+                    "%s: mean BC=%.3f is low; synthetic Poor scans may not resemble real "
+                    "Poor scans. Consider adjusting corruption_fraction, max_shift_mm or "
+                    "max_rotation_deg.", ori, mean_bc)
+
+        if per_ori:
+            report = {"mean_bhattacharyya": float(np.mean(all_bc)),
+                      "per_feature": per_ori[next(iter(per_ori))]["per_feature"],
+                      "per_orientation": per_ori}
+            writer.add_scalar("validation/mean_bhattacharyya", report["mean_bhattacharyya"], 0)
+            report_path = out_dir / "iqm_overlap_report.json"
+            with open(report_path, "w") as f:
+                json.dump(report, f, indent=2)
+            logger.info("IQM overlap report saved to: %s", report_path)
         else:
             logger.warning("Not enough scans for IQM validation.")
 
