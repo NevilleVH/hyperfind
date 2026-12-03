@@ -13,7 +13,7 @@ nib = pytest.importorskip("nibabel")
 
 from hyperfind.data.slice_dataset import SliceBagDataset
 from hyperfind.data.swoop_dataset import SwoopDataset
-from hyperfind.data.synthetic import load_synthetic_rows
+from hyperfind.data.synthetic import attach_native_orientations, load_synthetic_rows
 from hyperfind.data.volume_dataset import VolumeDataset
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -237,11 +237,43 @@ def test_synthetic_rows_work_with_both_dataset_classes(dataset_dir, tmp_path):
     item = vds[len(combined) - 1]                                    # a synthetic row
     assert item["volume"].shape == (1, 8, 8, 4) and int(item["label"]) == 2
 
-    # Model B
-    train.df = combined
-    sds = SliceBagDataset(train, img_size=32, cache_dir=tmp_path / "sc",
-                          orientation_source="axial_reformat")
-    bag = sds[len(combined) - 1]
+    # Model B: synthetic rows borrow their source scan's real coronal/sagittal files
+    synth_b = attach_native_orientations(synth, train.df)
+    train.df = pd.concat([train.df, synth_b], ignore_index=True)
+    sds = SliceBagDataset(train, img_size=32, cache_dir=tmp_path / "sc")
+    last = len(train.df) - 1
+    bag = sds[last]
     assert bag["axial"].shape[0] == 10 and int(bag["label"]) == 2     # 10 axial slices
+    assert bag["coronal"].shape[0] > 0 and bag["sagittal"].shape[0] > 0
+    assert bag["ori_labels"].tolist() == [2, 0, 0]                    # axial Poor, others Good
     assert len(train) == n_real + len(synth)
     assert set(train.labels) >= {2}
+
+
+def test_attach_native_orientations_borrows_source_planes_and_labels(tmp_path):
+    real = pd.DataFrame([
+        {"scan_name": "191_1_3M", "label": 0, "label_cor": -1, "label_sag": -1,
+         "cor_path": "/r/cor.nii.gz", "sag_path": "/r/sag.nii.gz"},
+    ])
+    synth = pd.DataFrame([
+        {"scan_name": "synth_0", "label": 2, "source_scan": "191_1_3M", "axi_path": "/s/a.nii.gz"},
+        {"scan_name": "synth_1", "label": 2, "source_scan": "not_in_train", "axi_path": "/s/b.nii.gz"},
+    ])
+    out = attach_native_orientations(synth, real)
+    assert out["scan_name"].tolist() == ["synth_0"]                  # unknown source dropped
+    row = out.iloc[0]
+    assert row["cor_path"] == "/r/cor.nii.gz" and row["sag_path"] == "/r/sag.nii.gz"
+    assert (row["label_axi"], row["label_cor"], row["label_sag"]) == (2, 0, 0)
+
+
+def test_attach_native_orientations_needs_a_source(tmp_path):
+    synth = pd.DataFrame([{"scan_name": "s", "label": 2, "axi_path": "/s/a.nii.gz"}])
+    with pytest.raises(ValueError, match="source_scan"):
+        attach_native_orientations(synth, pd.DataFrame())
+
+
+def test_attach_native_orientations_keeps_explicit_native_columns():
+    synth = pd.DataFrame([{"scan_name": "s", "label": 2, "axi_path": "a", "cor_path": "c", "sag_path": "g"}])
+    out = attach_native_orientations(synth, pd.DataFrame())
+    assert out.iloc[0]["cor_path"] == "c" and out.iloc[0]["label_axi"] == 2
+    assert out.iloc[0]["label_cor"] == -1

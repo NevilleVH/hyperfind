@@ -46,7 +46,7 @@ from hyperfind.data.swoop_dataset import (
     N_CLASSES,
     SwoopDataset as BIDSDataset,
 )
-from hyperfind.data.synthetic import load_synthetic_rows
+from hyperfind.data.synthetic import attach_native_orientations, load_synthetic_rows
 from hyperfind.data.slice_dataset import SliceBagDataset, make_loader
 from hyperfind.models.siamese_cnn import SiameseMILCNN
 from hyperfind.training.losses import HyperfindLoss
@@ -299,23 +299,15 @@ def main(cfg: dict):
 
     # Optionally augment the training set with synthetic Poor scans (only those
     # derived from training participants, to avoid leakage into val/test)
-    orientation_source = cfg["data"].get("orientation_source", "native")
     synth_tsv = cfg["data"].get("synthetic_label_file")
-    if synth_tsv and orientation_source == "native":
-        raise ValueError(
-            "data.synthetic_label_file is set, but synthetic scans are axial-only and "
-            "cannot supply native coronal/sagittal volumes.  Either remove it for "
-            "Model B or set data.orientation_source: axial_reformat (which reformats "
-            "the axial volume and ignores the native coronal/sagittal scans)."
-        )
     if synth_tsv:
         import pandas as pd
         synth_df = load_synthetic_rows(
             synth_tsv, train_participants=train_bids.df["participant_id"].unique()
         )
+        # Model B needs all three planes: borrow the source scan's real cor/sag volumes
+        synth_df = attach_native_orientations(synth_df, train_bids.df)
         train_bids.df = pd.concat([train_bids.df, synth_df], ignore_index=True)
-        for o in ("axi", "cor", "sag"):       # synthetic scans have no per-orientation labels
-            train_bids.df[f"label_{o}"] = train_bids.df[f"label_{o}"].fillna(IGNORE_LABEL).astype(int)
         logger.info(
             "Added %d synthetic Poor scans; total train=%d",
             len(synth_df), len(train_bids),
@@ -326,7 +318,6 @@ def main(cfg: dict):
 
     def _make_slice_ds(bids_ds, shuffle):
         sds = SliceBagDataset(bids_ds, img_size=img_size, cache_dir=cache_dir,
-                              orientation_source=orientation_source,
                               slice_axes=cfg["data"].get("slice_axes"))
         return make_loader(sds, shuffle=shuffle,
                            num_workers=cfg.get("num_workers", 4),

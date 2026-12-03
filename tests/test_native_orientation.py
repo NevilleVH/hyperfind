@@ -131,21 +131,10 @@ def test_native_cache_roundtrip_and_float16(swoop, tmp_path):
         torch.testing.assert_close(first[o], again[o])
 
 
-def test_native_rejects_axial_only_rows(swoop):
+def test_rejects_rows_missing_a_plane(swoop):
     swoop.df.loc[0, "cor_path"] = np.nan
-    with pytest.raises(ValueError, match="axial_reformat"):
+    with pytest.raises(ValueError, match="attach_native_orientations"):
         SliceBagDataset(swoop, img_size=16)
-
-
-def test_axial_reformat_legacy_mode_still_works(swoop):
-    ds = SliceBagDataset(swoop, img_size=16, orientation_source="axial_reformat")
-    item = ds[0]
-    assert item["axial"].shape[0] == 6 and item["coronal"].shape[0] == 20 and item["sagittal"].shape[0] == 24
-
-
-def test_unknown_orientation_source_raises(swoop):
-    with pytest.raises(ValueError, match="orientation_source"):
-        SliceBagDataset(swoop, orientation_source="bogus")
 
 
 def test_collate_stacks_ori_labels(swoop):

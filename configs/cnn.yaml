@@ -19,13 +19,9 @@ data:
   #   python -m scripts.generate_synthetic --config configs/synthetic.yaml
   # Uncomment and set once generated.  Only synthetic scans whose source
   # participant is in the training split are used (no leakage into val/test).
+  # Model B reads each orientation's own volume; a synthetic scan keeps its
+  # corrupted axial volume and borrows its source scan's real coronal/sagittal ones.
   # synthetic_label_file: data/synthetic_poor/synthetic_labels.tsv
-
-  # Where Model B's three slice bags come from:
-  #   native          - each orientation's own acquisition (AXI/COR/SAG files)  [default]
-  #   axial_reformat  - legacy: coronal/sagittal reformatted from the axial volume
-  #                     (required if synthetic_label_file is used: synthetic scans are axial-only)
-  orientation_source: native
 
   val_frac: 0.15
   test_frac: 0.15

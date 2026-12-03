@@ -5,20 +5,14 @@ For each scan, three bags of 2-D slices are extracted — one per anatomical
 orientation (axial, coronal, sagittal).  All slices from a given orientation
 form the bag; the label is at scan level (not slice level).
 
-Two sources for the bags (``orientation_source``):
-
-``"native"`` (default)
-    Each bag comes from that orientation's own acquisition (``axi_path``,
-    ``cor_path``, ``sag_path``), sliced along its native through-plane axis
-    (axial → 2, coronal → 1, sagittal → 0).  Slices are resized preserving the
-    physical aspect ratio (voxel sizes from the NIfTI header) and zero-padded to
-    a square, so thick-slice sagittal/coronal views are not stretched.  Each
-    orientation's normalised volume is cached separately (float16).
-
-``"axial_reformat"`` (legacy)
-    Only the axial volume is loaded; coronal and sagittal bags are reformatted
-    from it.  Needed for synthetic scans (which are axial-only).  Slices are
-    stretched to a square and the bags are large (~Nx+Ny+Nz slices per scan).
+Each bag comes from that orientation's own acquisition (``axi_path``,
+``cor_path``, ``sag_path``), sliced along its native through-plane axis
+(axial → 2, coronal → 1, sagittal → 0).  Slices are resized preserving the
+physical aspect ratio (voxel sizes from the NIfTI header) and zero-padded to a
+square, so thick-slice sagittal/coronal views are not stretched.  Each
+orientation's normalised volume is cached separately (float16).  Every row must
+therefore have all three volumes; synthetic rows get their coronal/sagittal
+files from their source scan (see ``hyperfind.data.synthetic``).
 
 Each slice is:
   - intensity-normalised to [0, 1] using the volume's own p1/p99 range
@@ -42,10 +36,9 @@ with the provided collate_fn, or use the included DataLoader factory.
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 from typing import Optional
-
-import logging
 
 import nibabel as nib
 import numpy as np
@@ -53,7 +46,6 @@ import pandas as pd
 import torch
 import torch.nn.functional as F
 from torch.utils.data import DataLoader, Dataset
-from torchvision import transforms
 
 from hyperfind.data.swoop_dataset import IGNORE_LABEL, SwoopDataset as BIDSDataset
 
@@ -80,14 +72,6 @@ def _normalise(arr: np.ndarray) -> np.ndarray:
     if rng < 1e-6:
         return np.zeros_like(arr)
     return (arr - p1) / rng
-
-
-def _slices(arr: np.ndarray, axis: int) -> np.ndarray:
-    """
-    Return all slices along `axis` as (N, H, W) float32 array,
-    with the volume already normalised.
-    """
-    return np.moveaxis(arr, axis, 0)   # (N, dim1, dim2)
 
 
 def _fit_slices(vol: np.ndarray, zooms: tuple[float, float], size: int) -> torch.Tensor:
@@ -122,13 +106,9 @@ class SliceBagDataset(Dataset):
     bids_dataset : SwoopDataset
     img_size : int
         Target spatial size after resize (default 224).
-    min_slices : int
-        Unused; kept for backwards compatibility.
     cache_dir : Path | None
         If set, normalised volumes are cached as .npy/.npz to avoid reloading
         NIfTIs on every epoch.
-    orientation_source : {"native", "axial_reformat"}
-        See module docstring.
     slice_axes : dict | None
         Override of the native through-plane axis per orientation
         (keys "axial", "coronal", "sagittal").
@@ -138,75 +118,33 @@ class SliceBagDataset(Dataset):
         self,
         bids_dataset: BIDSDataset,
         img_size: int = 224,
-        min_slices: int = 5,
         cache_dir: Optional[Path] = None,
-        orientation_source: str = "native",
         slice_axes: Optional[dict[str, int]] = None,
     ):
-        if orientation_source not in ("native", "axial_reformat"):
-            raise ValueError(
-                f"orientation_source must be 'native' or 'axial_reformat', "
-                f"got {orientation_source!r}"
-            )
         self.ds = bids_dataset
         self.img_size = img_size
-        self.min_slices = min_slices
-        self.orientation_source = orientation_source
         self.slice_axes = {**DEFAULT_SLICE_AXES, **(slice_axes or {})}
         self.cache_dir = Path(cache_dir) if cache_dir else None
         if self.cache_dir:
             self.cache_dir.mkdir(parents=True, exist_ok=True)
         self._warned_axes: set[tuple[str, str]] = set()
 
-        if orientation_source == "native":
-            df = self.ds.df
-            missing = [
-                f"{k}_path" for k in ("cor", "sag")
-                if f"{k}_path" not in df.columns or df[f"{k}_path"].isna().any()
-            ]
-            if missing:
-                raise ValueError(
-                    f"orientation_source='native' needs every scan to have a "
-                    f"coronal and sagittal volume, but {missing} are missing for "
-                    f"some rows (synthetic scans are axial-only).  Use "
-                    f"data.orientation_source: axial_reformat for those."
-                )
-
-        self.transform = transforms.Compose([
-            transforms.ToTensor(),                          # (H,W) → (1,H,W), scales to [0,1]
-            transforms.Resize((img_size, img_size),
-                               interpolation=transforms.InterpolationMode.BILINEAR,
-                               antialias=True),
-            transforms.Lambda(lambda x: x.repeat(3, 1, 1)),  # grey → 3-channel
-            transforms.Normalize(mean=_IMAGENET_MEAN, std=_IMAGENET_STD),
-        ])
+        df = self.ds.df
+        missing = [
+            f"{k}_path" for k in ("axi", "cor", "sag")
+            if f"{k}_path" not in df.columns or df[f"{k}_path"].isna().any()
+        ]
+        if missing:
+            raise ValueError(
+                f"SliceBagDataset needs an axial, coronal and sagittal volume for every "
+                f"scan, but {missing} are missing for some rows.  Synthetic rows must "
+                f"be completed with hyperfind.data.synthetic.attach_native_orientations."
+            )
 
     def __len__(self) -> int:
         return len(self.ds)
 
-    # ── legacy: axial volume reformatted to the other planes ─────────────────
-
-    def _load_volume(self, idx: int) -> np.ndarray:
-        """Load and normalise the axial volume, using cache if available."""
-        row = self.ds.df.iloc[idx]
-        cache_path = None
-        if self.cache_dir is not None:
-            cache_path = self.cache_dir / f"{row['scan_name']}_norm.npy"
-            if cache_path.exists():
-                return np.load(cache_path)
-
-        img = nib.load(row["axi_path"])
-        arr = _normalise(img.get_fdata(dtype=np.float32))
-
-        if cache_path is not None:
-            np.save(cache_path, arr)
-        return arr
-
-    def _bag(self, arr: np.ndarray, axis: int) -> torch.Tensor:
-        """Stack all slices along `axis` into (N_slices, 3, H, W) (stretched to square)."""
-        return torch.stack([self.transform(s) for s in _slices(arr, axis)])
-
-    # ── native: each orientation's own acquisition ───────────────────────────
+    # ── loading ───────────────────────────────────────────────────────────────
 
     def _load_native(self, idx: int, ori: str) -> tuple[np.ndarray, tuple[float, float]]:
         """
@@ -255,15 +193,7 @@ class SliceBagDataset(Dataset):
     def __getitem__(self, idx: int) -> dict:
         row = self.ds.df.iloc[idx]
 
-        if self.orientation_source == "native":
-            bags = {ori: self._native_bag(idx, ori) for ori in ORIENTATIONS}
-        else:
-            arr = self._load_volume(idx)      # (X, Y, Z), float32, [0,1]
-            bags = {
-                "axial":    self._bag(arr, axis=2),   # (Z, 3, H, W)
-                "coronal":  self._bag(arr, axis=1),   # (Y, 3, H, W)
-                "sagittal": self._bag(arr, axis=0),   # (X, 3, H, W)
-            }
+        bags = {ori: self._native_bag(idx, ori) for ori in ORIENTATIONS}
 
         ori_labels = []
         for ori in ORIENTATIONS:
