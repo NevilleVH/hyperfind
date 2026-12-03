@@ -239,7 +239,8 @@ def test_synthetic_rows_work_with_both_dataset_classes(dataset_dir, tmp_path):
 
     # Model B
     train.df = combined
-    sds = SliceBagDataset(train, img_size=32, cache_dir=tmp_path / "sc")
+    sds = SliceBagDataset(train, img_size=32, cache_dir=tmp_path / "sc",
+                          orientation_source="axial_reformat")
     bag = sds[len(combined) - 1]
     assert bag["axial"].shape[0] == 10 and int(bag["label"]) == 2     # 10 axial slices
     assert len(train) == n_real + len(synth)

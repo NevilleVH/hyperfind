@@ -5,9 +5,12 @@ Loading of synthetic Poor scans for use in training.
 label TSV.  This module turns that TSV into rows that can be appended to a
 training DataFrame (``SwoopDataset.df``).
 
-Synthetic scans carry a single (axial) volume.  That is all the models use:
-Model A and Model C read ``axi_path`` directly, and Model B derives its axial,
-coronal and sagittal slice bags from that one volume.
+Synthetic scans carry a single (axial) volume.  Model A and Model C read
+``axi_path`` directly, so they can use them.  Model B's default
+(``data.orientation_source: native``) needs a real coronal and sagittal
+acquisition per scan and therefore refuses synthetic rows; with
+``orientation_source: axial_reformat`` it reformats the axial volume into the
+other two planes instead.  Synthetic scans have no per-orientation labels.
 
 Leakage: a synthetic scan is a corrupted copy of a real scan, so it must never
 be trained on if its *source participant* is in the validation or test split

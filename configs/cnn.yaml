@@ -21,6 +21,12 @@ data:
   # participant is in the training split are used (no leakage into val/test).
   # synthetic_label_file: data/synthetic_poor/synthetic_labels.tsv
 
+  # Where Model B's three slice bags come from:
+  #   native          - each orientation's own acquisition (AXI/COR/SAG files)  [default]
+  #   axial_reformat  - legacy: coronal/sagittal reformatted from the axial volume
+  #                     (required if synthetic_label_file is used: synthetic scans are axial-only)
+  orientation_source: native
+
   val_frac: 0.15
   test_frac: 0.15
 
@@ -31,6 +37,7 @@ model:
   embed_dim: 512               # projection dim before classifier
   attention_hidden: 128        # attention MLP hidden size
   dropout: 0.3
+  aux_heads: true              # per-orientation classifiers trained on quality_AXI/COR/SAG_T2
 
 loss:
   use_emd:      true   # ordinal penalty (Good↔Poor > Good↔Borderline)
@@ -39,6 +46,7 @@ loss:
   focal_gamma:  2.0    # 0 = standard cross-entropy; 2 = standard focal
   emd_weight:   1.0    # relative weight of EMD term
   focal_weight: 1.0    # relative weight of Focal term
+  aux_weight:   0.5    # weight of the mean per-orientation loss (needs model.aux_heads)
 
 training:
   n_epochs: 50

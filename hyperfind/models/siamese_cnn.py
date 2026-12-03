@@ -70,6 +70,11 @@ class SiameseMILCNN(nn.Module):
         Hidden dim of the attention MLP.
     dropout : float
         Dropout before the final classifier.
+    aux_heads : bool
+        Add one small linear classifier per orientation on that orientation's
+        pooled embedding.  They are trained on the per-orientation QC labels
+        (``quality_AXI/COR/SAG_T2``) and give the fusion head a per-orientation
+        learning signal.  The main (fused) prediction path is unchanged.
     """
 
     def __init__(
@@ -79,8 +84,10 @@ class SiameseMILCNN(nn.Module):
         embed_dim: int = 512,
         attention_hidden: int = 128,
         dropout: float = 0.3,
+        aux_heads: bool = False,
     ):
         super().__init__()
+        self.use_aux_heads = aux_heads
 
         # ── shared backbone ───────────────────────────────────────────────────
         weights = MobileNet_V2_Weights.IMAGENET1K_V1 if pretrained else None
@@ -111,6 +118,14 @@ class SiameseMILCNN(nn.Module):
             nn.Linear(embed_dim, N_CLASSES),
         )
 
+        # ── auxiliary per-orientation heads (axial, coronal, sagittal) ────────
+        if aux_heads:
+            self.aux_heads = nn.ModuleDict({
+                ori: nn.Sequential(nn.Dropout(dropout),
+                                   nn.Linear(_BACKBONE_OUT_DIM, N_CLASSES))
+                for ori in ("axial", "coronal", "sagittal")
+            })
+
     # ── forward ───────────────────────────────────────────────────────────────
 
     def _embed_bag(self, bag: torch.Tensor) -> torch.Tensor:
@@ -132,13 +147,19 @@ class SiameseMILCNN(nn.Module):
         axial:    torch.Tensor,   # (N_ax,  3, H, W)
         coronal:  torch.Tensor,   # (N_cor, 3, H, W)
         sagittal: torch.Tensor,   # (N_sag, 3, H, W)
-    ) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
+        return_aux: bool = False,
+    ):
         """
         Returns
         -------
         logits  : (3,)
         attn    : {"axial": (N_ax,), "coronal": (N_cor,), "sagittal": (N_sag,)}
+        aux     : (3, 3) per-orientation logits, rows ordered
+                  [axial, coronal, sagittal].  Only returned when
+                  ``return_aux=True`` (requires ``aux_heads=True``).
         """
+        if return_aux and not self.use_aux_heads:
+            raise ValueError("return_aux=True requires SiameseMILCNN(aux_heads=True)")
         # Embed all slices per orientation
         H_ax  = self._embed_bag(axial)
         H_cor = self._embed_bag(coronal)
@@ -158,6 +179,13 @@ class SiameseMILCNN(nn.Module):
             "coronal":  attn_cor,
             "sagittal": attn_sag,
         }
+        if return_aux:
+            aux = torch.stack([
+                self.aux_heads["axial"](emb_ax),
+                self.aux_heads["coronal"](emb_cor),
+                self.aux_heads["sagittal"](emb_sag),
+            ])                                                    # (3 orientations, 3 classes)
+            return logits, attn, aux
         return logits, attn
 
     # ── convenience ───────────────────────────────────────────────────────────

@@ -44,6 +44,10 @@ output:
 # writes to data/local/synthetic_poor/ (not your full set).  To train on it:
 #   --set data.synthetic_label_file=data/local/synthetic_poor/synthetic_labels.tsv
 
+# Model B reads each orientation's own AXI/COR/SAG volume by default
+# (data.orientation_source: native) and trains per-orientation auxiliary heads
+# (model.aux_heads).  Old behaviour: --set data.orientation_source=axial_reformat
+
 # Tips for slow machines:
 #   - Model B downloads ImageNet weights on first use; to skip: --set model.pretrained=false
 #   - Model C is the heaviest; shrink it with --set model.target_shape=[64,64,16] --set model.batch_size=2
