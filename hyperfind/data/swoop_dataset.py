@@ -48,6 +48,7 @@ logger = logging.getLogger(__name__)
 # ── label mapping ─────────────────────────────────────────────────────────────
 RAW_TO_INT: dict[str, int] = {
     "good":        0,
+    "passed":      0,
     "unsure":      1,
     "borderline":  1,
     "failed":      2,
