@@ -18,6 +18,11 @@ data:
   test_frac: 0.15
 
 model:
+  # How the three orientations are used (the overall label is the worst of the three planes):
+  #   per_plane  one forest per plane on that plane's label; overall = worst of the planes
+  #   shared     one forest on all planes (plane as a feature) on the plane labels; overall = worst
+  #   concat     one forest on the three planes' IQMs concatenated, on the overall label
+  mode: per_plane
   n_estimators: 500
   max_depth: null                            # null = fully grown trees
   min_samples_leaf: 2

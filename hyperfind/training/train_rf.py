@@ -8,9 +8,11 @@ python -m hyperfind.training.train_rf --config configs/rf.yaml
 What it does
 ------------
 1. Load BIDS dataset + QC labels
-2. Extract IQMs for every scan (parallelised; cached to disk)
+2. Extract IQMs for every plane (axial, coronal, sagittal) of every scan
+   (parallelised; cached to disk)
 3. Stratified participant-level train/val/test split
-4. Fit RF on training set
+4. Fit the per-plane RF (model.mode: per_plane | shared | concat, see
+   hyperfind/models/rf_planes.py)
 5. Evaluate on val and test sets
 6. Log metrics and feature importances to TensorBoard
 7. Save model checkpoint and evaluation report
@@ -34,9 +36,10 @@ from sklearn.metrics import (
 )
 from torch.utils.tensorboard import SummaryWriter
 
+from hyperfind.data.slice_dataset import DEFAULT_SLICE_AXES
 from hyperfind.data.swoop_dataset import SwoopDataset as BIDSDataset, INT_TO_STR, N_CLASSES
 from hyperfind.features.iqm import FEATURE_NAMES, extract_iqms, is_degenerate
-from hyperfind.models.random_forest import HyperfindRF
+from hyperfind.models.rf_planes import IGNORE, MODES, PLANES, PlaneFeatures, PlaneRF
 from hyperfind.utils.config import add_config_args, load_config
 
 logging.basicConfig(
@@ -49,99 +52,145 @@ logger = logging.getLogger(__name__)
 
 # ── feature extraction with caching ──────────────────────────────────────────
 
-def _extract_one(idx: int, dataset: BIDSDataset, cache_dir: Path) -> np.ndarray | None:
+# Native through-plane axis of each orientation (axial 2, coronal 1, sagittal 0).
+# IQMs are computed with the through-plane axis last, as for an axial volume.
+_SLICE_AXIS = {"axi": DEFAULT_SLICE_AXES["axial"],
+               "cor": DEFAULT_SLICE_AXES["coronal"],
+               "sag": DEFAULT_SLICE_AXES["sagittal"]}
+
+
+def _cache_name(scan_name: str, plane: str) -> str:
+    # axial keeps the original name, so IQM caches from before the per-plane change stay valid
+    return f"{scan_name}_iqm.npy" if plane == "axi" else f"{scan_name}_{plane}_iqm.npy"
+
+
+def _extract_plane(idx: int, dataset: BIDSDataset, plane: str, cache_dir: Path) -> np.ndarray | None:
     """
-    IQM feature vector for one scan, or None if the scan is degenerate
-    (blank / non-finite volume) and should be excluded from training.
+    IQM feature vector for one plane of one scan, or None if the volume is degenerate
+    (blank / non-finite) and should not be used.
     """
     import nibabel as nib
     row = dataset.df.iloc[idx]
-    # Cache key is the scan_name (unique per scan)
-    cache_file = cache_dir / (row["scan_name"] + "_iqm.npy")
+    cache_file = cache_dir / _cache_name(row["scan_name"], plane)
     if cache_file.exists():
         cached = np.load(cache_file)
         # Caches written before the NaN guard may contain NaN/inf: recompute.
         if np.isfinite(cached).all():
             return cached
-    # Load axial volume for IQM extraction (representative orientation)
-    img = nib.load(row["axi_path"])
-    arr = img.get_fdata(dtype=np.float32)
+    arr = nib.load(row[f"{plane}_path"]).get_fdata(dtype=np.float32)
     if is_degenerate(arr):
-        logger.warning("Skipping degenerate (blank/non-finite) scan: %s", row["scan_name"])
+        logger.warning("Skipping degenerate (blank/non-finite) %s volume: %s", plane, row["scan_name"])
         return None
-    feats = extract_iqms(arr)
+    axis = _SLICE_AXIS[plane]
+    if arr.ndim == 3 and arr.shape[axis] != min(arr.shape):
+        logger.warning("%s %s: slice axis %d has size %d but the thinnest axis is %d (shape %s).",
+                       row["scan_name"], plane, axis, arr.shape[axis], int(np.argmin(arr.shape)), arr.shape)
+    feats = extract_iqms(np.moveaxis(arr, axis, -1))
     np.save(cache_file, feats)
     return feats
 
 
-def extract_all(
-    dataset: BIDSDataset,
-    cache_dir: Path,
-    n_jobs: int = -1,
-) -> tuple[np.ndarray, np.ndarray]:
+def _plane_labels(df, y: np.ndarray) -> np.ndarray:
     """
-    Extract IQMs for every scan in the dataset.
+    (n, 3) per-plane labels from ``label_axi/cor/sag`` (IGNORE where absent).  Where a
+    plane label is missing but the scan is Good overall, every plane is Good (overall =
+    worst of the planes), so those labels are filled in.
+    """
+    cols = []
+    for plane in PLANES:
+        col = f"label_{plane}"
+        cols.append(df[col].fillna(IGNORE).to_numpy(dtype=int) if col in df.columns
+                    else np.full(len(df), IGNORE, dtype=int))
+    planes = np.stack(cols, axis=1)
+    fill = (planes == IGNORE) & (y[:, None] == 0)
+    if fill.any():
+        logger.info("Inferred %d per-plane labels (Good) from overall-Good scans.", int(fill.sum()))
+    planes[fill] = 0
+    return planes
 
-    Returns (X, y) with degenerate scans removed from both, so features and
-    labels always stay aligned.
+
+def extract_planes(dataset: BIDSDataset, cache_dir: Path, n_jobs: int = -1) -> PlaneFeatures:
+    """
+    Extract IQMs for every plane of every scan.
+
+    Scans where all three planes are unusable are dropped; a single unusable plane is
+    only masked (``valid`` is False), so features, masks and labels stay aligned.
     """
     cache_dir.mkdir(parents=True, exist_ok=True)
-    logger.info("Extracting IQMs for %d scans (n_jobs=%s)...", len(dataset), n_jobs)
+    n = len(dataset)
+    logger.info("Extracting IQMs for %d scans x %d planes (n_jobs=%s)...", n, len(PLANES), n_jobs)
     t0 = time.time()
-    features = Parallel(n_jobs=n_jobs, verbose=5)(
-        delayed(_extract_one)(i, dataset, cache_dir) for i in range(len(dataset))
+    tasks = [(i, p) for i in range(n) for p in PLANES]
+    results = Parallel(n_jobs=n_jobs, verbose=5)(
+        delayed(_extract_plane)(i, dataset, p, cache_dir) for i, p in tasks
     )
     logger.info("IQM extraction done in %.1f s.", time.time() - t0)
 
-    keep = np.array([f is not None for f in features], dtype=bool)
-    if not keep.all():
-        logger.warning(
-            "Excluded %d of %d scans as degenerate.", int((~keep).sum()), len(keep)
-        )
+    d = len(FEATURE_NAMES)
+    F = np.zeros((n, len(PLANES), d), dtype=np.float32)
+    valid = np.zeros((n, len(PLANES)), dtype=bool)
+    for (i, p), feats in zip(tasks, results):
+        if feats is not None:
+            F[i, PLANES.index(p)] = feats
+            valid[i, PLANES.index(p)] = True
+
+    keep = valid.any(axis=1)
     if not keep.any():
         raise RuntimeError("No usable scans: every volume was degenerate.")
-    X = np.vstack([f for f in features if f is not None])
-    y = np.asarray(dataset.labels)[keep]
-    return X, y
+    if not keep.all():
+        logger.warning("Excluded %d of %d scans: no usable plane.", int((~keep).sum()), n)
+    if (~valid[keep]).any():
+        logger.warning("%d plane volume(s) unusable; those planes are masked.", int((~valid[keep]).sum()))
+
+    y = np.asarray(dataset.labels)
+    planes = _plane_labels(dataset.df, y)
+    names = dataset.df["scan_name"].tolist()
+    return PlaneFeatures(F, valid, planes, y, names).select(keep)
 
 
 # ── evaluation helpers ────────────────────────────────────────────────────────
 
-def evaluate(model: HyperfindRF, X: np.ndarray, y: np.ndarray, split: str, writer: SummaryWriter, step: int) -> dict:
-    preds = model.predict(X)
-    proba = model.predict_proba(X)
-
-    bacc  = balanced_accuracy_score(y, preds)
-    kappa = cohen_kappa_score(y, preds, weights="quadratic")
-    cm    = confusion_matrix(y, preds, labels=list(range(N_CLASSES)))
-    report = classification_report(
-        y, preds,
-        target_names=[INT_TO_STR[i] for i in range(N_CLASSES)],
-        output_dict=True,
-    )
-
-    # Log scalars
-    writer.add_scalar(f"{split}/balanced_accuracy", bacc, step)
-    writer.add_scalar(f"{split}/quadratic_kappa",   kappa, step)
-    for cls_idx in range(N_CLASSES):
-        cls_name = INT_TO_STR[cls_idx]
-        f1 = report.get(cls_name, {}).get("f1-score", 0.0)
-        writer.add_scalar(f"{split}/f1_{cls_name.replace('/', '_')}", f1, step)
-
-    logger.info(
-        "%s — balanced_acc=%.4f  kappa=%.4f", split.upper(), bacc, kappa
-    )
-    logger.info("\n%s", classification_report(
-        y, preds, target_names=[INT_TO_STR[i] for i in range(N_CLASSES)]
-    ))
-
+def _scores(y: np.ndarray, preds: np.ndarray) -> dict:
+    labels = list(range(N_CLASSES))
+    names = [INT_TO_STR[i] for i in labels]
     return {
-        "split": split,
-        "balanced_accuracy": bacc,
-        "quadratic_kappa": kappa,
-        "confusion_matrix": cm.tolist(),
-        "classification_report": report,
+        "n": int(len(y)),
+        "balanced_accuracy": float(balanced_accuracy_score(y, preds)),
+        "quadratic_kappa": float(cohen_kappa_score(y, preds, weights="quadratic", labels=labels)),
+        "confusion_matrix": confusion_matrix(y, preds, labels=labels).tolist(),
+        "classification_report": classification_report(
+            y, preds, labels=labels, target_names=names, output_dict=True, zero_division=0),
     }
+
+
+def evaluate(model: PlaneRF, f: PlaneFeatures, split: str, writer: SummaryWriter, step: int = 0) -> dict:
+    """Overall metrics, plus per-plane metrics where the model has per-plane outputs."""
+    if model.mode == "concat":
+        f = f.complete()
+    preds = model.predict(f)
+    out = {"split": split, "overall": _scores(f.y, preds)}
+
+    o = out["overall"]
+    writer.add_scalar(f"{split}/balanced_accuracy", o["balanced_accuracy"], step)
+    writer.add_scalar(f"{split}/quadratic_kappa", o["quadratic_kappa"], step)
+    for cls_idx in range(N_CLASSES):
+        name = INT_TO_STR[cls_idx]
+        writer.add_scalar(f"{split}/f1_{name.replace('/', '_')}",
+                          o["classification_report"][name]["f1-score"], step)
+    logger.info("%s overall (%s) — n=%d  balanced_acc=%.4f  kappa=%.4f",
+                split.upper(), model.mode, o["n"], o["balanced_accuracy"], o["quadratic_kappa"])
+
+    if model.has_plane_outputs:
+        pp = model.predict_planes(f)
+        out["planes"] = {}
+        for p, plane in enumerate(PLANES):
+            m = (pp[:, p] != IGNORE) & (f.planes[:, p] != IGNORE)
+            if m.sum() > 0:
+                out["planes"][plane] = _scores(f.planes[m, p], pp[m, p])
+                writer.add_scalar(f"{split}/bacc_{plane}", out["planes"][plane]["balanced_accuracy"], step)
+                logger.info("  %s plane %s — n=%d  balanced_acc=%.4f", split, plane, int(m.sum()),
+                            out["planes"][plane]["balanced_accuracy"])
+    return out
 
 
 # ── main ─────────────────────────────────────────────────────────────────────
@@ -173,42 +222,51 @@ def main(cfg: dict):
         len(train_ds), len(val_ds), len(test_ds),
     )
 
-    # 2. Feature extraction
+    # 2. Feature extraction (every plane of every scan)
+    model_cfg = cfg.get("model", {})
+    mode = model_cfg.get("mode", "per_plane")
+    if mode not in MODES:
+        raise ValueError(f"model.mode must be one of {MODES}, got {mode!r}")
+    logger.info("Model A mode: %s", mode)
+
     cache_dir = Path(cfg["output"].get("cache_dir", run_dir / "iqm_cache"))
-    X_train, y_train = extract_all(train_ds, cache_dir, n_jobs=cfg.get("n_jobs", -1))
-    X_val,   y_val   = extract_all(val_ds,   cache_dir, n_jobs=cfg.get("n_jobs", -1))
-    X_test,  y_test  = extract_all(test_ds,  cache_dir, n_jobs=cfg.get("n_jobs", -1))
+    n_jobs = cfg.get("n_jobs", -1)
+    f_train = extract_planes(train_ds, cache_dir, n_jobs=n_jobs)
+    f_val   = extract_planes(val_ds,   cache_dir, n_jobs=n_jobs)
+    f_test  = extract_planes(test_ds,  cache_dir, n_jobs=n_jobs)
 
     # 3. Train
     logger.info("Training Random Forest...")
-    model_cfg = cfg.get("model", {})
-    model = HyperfindRF(
+    model = PlaneRF(
+        mode,
         n_estimators=model_cfg.get("n_estimators", 500),
         max_depth=model_cfg.get("max_depth", None),
         min_samples_leaf=model_cfg.get("min_samples_leaf", 2),
         class_weight=model_cfg.get("class_weight", "balanced"),
         random_state=cfg.get("seed", 42),
-        n_jobs=cfg.get("n_jobs", -1),
+        n_jobs=n_jobs,
     )
     t0 = time.time()
-    model.fit(X_train, y_train, feature_names=FEATURE_NAMES)
+    model.fit(f_train.complete() if mode == "concat" else f_train)
     train_time = time.time() - t0
-    logger.info("Training done in %.1f s. OOB score: %.4f", train_time, model.oob_score)
-    writer.add_scalar("train/oob_score", model.oob_score, 0)
+    oob = model.oob_scores()
+    logger.info("Training done in %.1f s. OOB scores: %s", train_time,
+                {k: round(v, 4) for k, v in oob.items()})
+    for k, v in oob.items():
+        writer.add_scalar(f"train/oob_score_{k}", v, 0)
     writer.add_scalar("train/train_time_s", train_time, 0)
 
     # 4. Log feature importances
-    importances = model.sorted_importances()
-    logger.info("Top-10 features by importance:")
-    for name, imp in importances[:10]:
-        logger.info("  %-35s %.4f", name, imp)
-        writer.add_scalar(f"feature_importance/{name}", imp, 0)
+    for group, imps in model.top_importances(10).items():
+        logger.info("Top-10 features by importance (%s):", group)
+        for name, imp in imps:
+            logger.info("  %-35s %.4f", name, imp)
+            writer.add_scalar(f"feature_importance/{group}/{name}", imp, 0)
 
     # 5. Evaluate
-    results = {}
-    step = 0
-    for split, X, y in [("val", X_val, y_val), ("test", X_test, y_test)]:
-        results[split] = evaluate(model, X, y, split, writer, step)
+    results = {"mode": mode}
+    for split, f in [("val", f_val), ("test", f_test)]:
+        results[split] = evaluate(model, f, split, writer, 0)
 
     # 6. Save
     model_path = run_dir / "rf_model.joblib"
