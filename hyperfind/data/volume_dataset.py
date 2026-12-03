@@ -33,7 +33,9 @@ class VolumeDataset(Dataset):
     Parameters
     ----------
     df : pd.DataFrame
-        Must contain columns: scan_path (str), label (int 0/1/2).
+        Rows from ``SwoopDataset.df``: needs ``axi_path`` (or ``scan_path`` for
+        synthetic scans, which have a single volume), ``label`` (int 0/1/2) and
+        preferably ``scan_name`` (used as the cache key).
     target_shape : tuple[int, int, int]
         (H, W, D) to resize each volume to.  Resize is bilinear in-plane,
         nearest-neighbour through-plane (preserves label structure).
@@ -62,15 +64,31 @@ class VolumeDataset(Dataset):
     def __len__(self) -> int:
         return len(self.df)
 
-    def _cache_path(self, scan_path: str) -> Path:
-        stem = Path(scan_path).name.replace(".nii.gz", "").replace(".nii", "")
-        shape_tag = f"{'x'.join(str(s) for s in self.target_shape)}"
-        return self.cache_dir / f"{stem}_{shape_tag}.npy"
+    @staticmethod
+    def _row_path(row) -> str:
+        """NIfTI path for a row: ``axi_path`` (real scans) or ``scan_path`` (synthetic)."""
+        for col in ("axi_path", "scan_path"):
+            val = row.get(col)
+            if isinstance(val, (str, Path)) and str(val):
+                return str(val)
+        raise KeyError("row has neither a usable 'axi_path' nor 'scan_path'")
 
-    def _load_volume(self, scan_path: str) -> np.ndarray:
+    @staticmethod
+    def _row_key(row, scan_path: str) -> str:
+        """Cache key: the unique scan_name when present, else the file's stem."""
+        name = row.get("scan_name")
+        if isinstance(name, str) and name:
+            return name
+        return Path(scan_path).name.replace(".nii.gz", "").replace(".nii", "")
+
+    def _cache_path(self, key: str) -> Path:
+        shape_tag = f"{'x'.join(str(s) for s in self.target_shape)}"
+        return self.cache_dir / f"{key}_{shape_tag}.npy"
+
+    def _load_volume(self, scan_path: str, key: str) -> np.ndarray:
         """Load, normalise, and resize a NIfTI volume to target_shape."""
         if self.cache_dir:
-            cpath = self._cache_path(scan_path)
+            cpath = self._cache_path(key)
             if cpath.exists():
                 return np.load(cpath)
 
@@ -91,7 +109,7 @@ class VolumeDataset(Dataset):
             arr = self._resize(arr, self.target_shape)
 
         if self.cache_dir:
-            np.save(self._cache_path(scan_path), arr)
+            np.save(self._cache_path(key), arr)
 
         return arr  # (H, W, D) float32
 
@@ -146,7 +164,9 @@ class VolumeDataset(Dataset):
 
     def __getitem__(self, idx: int) -> dict:
         row   = self.df.iloc[idx]
-        arr   = self._load_volume(str(row["scan_path"]))  # (H, W, D)
+        path  = self._row_path(row)
+        key   = self._row_key(row, path)
+        arr   = self._load_volume(path, key)  # (H, W, D)
 
         if self.augment:
             arr = self._augment(arr)
@@ -158,7 +178,7 @@ class VolumeDataset(Dataset):
         return {
             "volume":   volume,
             "label":    torch.tensor(label, dtype=torch.long),
-            "scan_id":  str(row.get("scan_path", "")),
+            "scan_id":  key,
         }
 
 
@@ -176,7 +196,7 @@ def make_volume_loader(
 
     Parameters
     ----------
-    df : pd.DataFrame with scan_path and label columns
+    df : pd.DataFrame (e.g. SwoopDataset.df) with axi_path/scan_path and label columns
     target_shape : (H, W, D) each volume is resized to
     batch_size : volumes per batch (keep low; full 3D volumes are large)
     cache_dir : optional .npy cache directory

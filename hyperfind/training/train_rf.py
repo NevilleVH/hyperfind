@@ -25,7 +25,6 @@ import time
 from pathlib import Path
 
 import numpy as np
-import yaml
 from joblib import Parallel, delayed
 from sklearn.metrics import (
     balanced_accuracy_score,
@@ -38,6 +37,7 @@ from torch.utils.tensorboard import SummaryWriter
 from hyperfind.data.swoop_dataset import SwoopDataset as BIDSDataset, INT_TO_STR, N_CLASSES
 from hyperfind.features.iqm import FEATURE_NAMES, extract_iqms, is_degenerate
 from hyperfind.models.random_forest import HyperfindRF
+from hyperfind.utils.config import add_config_args, load_config
 
 logging.basicConfig(
     level=logging.INFO,
@@ -158,6 +158,8 @@ def main(cfg: dict):
         label_files=cfg["data"]["label_files"],
         qc_col=cfg["data"].get("qc_col", "QC_all_T2"),
         dataset_filter=cfg["data"].get("dataset_filter"),
+        max_scans=cfg["data"].get("max_scans"),
+        subset_seed=cfg.get("seed", 42),
     )
     logger.info("%s", full_ds)
 
@@ -225,10 +227,6 @@ def main(cfg: dict):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Train HYPERFIND Random Forest (Model A)")
-    parser.add_argument("--config", required=True, help="Path to YAML config file")
+    add_config_args(parser)
     args = parser.parse_args()
-
-    with open(args.config) as f:
-        cfg = yaml.safe_load(f)
-
-    main(cfg)
+    main(load_config(args.config, args.overrides))

@@ -84,6 +84,90 @@ def _normalise_label(raw: str) -> int:
     return RAW_TO_INT[key]
 
 
+def select_subset(
+    df: pd.DataFrame,
+    max_scans: int,
+    seed: int = 42,
+    min_participants_per_class: int = 3,
+) -> pd.DataFrame:
+    """
+    Pick a small, class-balanced-ish subset of scans for quick local runs.
+
+    Selection is at **participant level** (all of a participant's timepoints
+    are kept together), so a subset never splits a child across train/val/test
+    after it is later split.  Participants are labelled by their most common
+    scan label.  To keep rare classes (e.g. Poor) present even in tiny subsets,
+    the first ``min_participants_per_class`` participants of every class are
+    taken round-robin (rarest class first); the rest of the budget is filled at
+    random, which preserves the natural class proportions.
+
+    The result never exceeds ``max_scans`` scans.  It is deterministic for a
+    given ``seed``.
+    """
+    if max_scans < 1:
+        raise ValueError(f"max_scans must be >= 1, got {max_scans}")
+
+    rng = np.random.default_rng(seed)
+    grp = df.groupby("participant_id")
+    part = pd.DataFrame({
+        "label": grp["label"].agg(lambda x: x.mode()[0]),
+        "n": grp.size(),
+    })
+
+    pools: dict[int, list] = {}
+    for cls, sub in part.groupby("label"):
+        ids = sub.index.to_numpy(copy=True)
+        rng.shuffle(ids)
+        pools[int(cls)] = list(ids)
+    class_order = sorted(pools, key=lambda c: len(pools[c]))   # rarest first
+
+    chosen: list = []
+    total = 0
+
+    def _try_add(pid) -> None:
+        nonlocal total
+        n = int(part.at[pid, "n"])
+        if total + n <= max_scans:       # total only grows, so a miss never fits later
+            chosen.append(pid)
+            total += n
+
+    for _ in range(min_participants_per_class):
+        for cls in class_order:
+            if pools[cls]:
+                _try_add(pools[cls].pop(0))
+
+    remaining = [p for c in class_order for p in pools[c]]
+    order = rng.permutation(len(remaining))
+    for i in order:
+        _try_add(remaining[i])
+
+    if not chosen:
+        raise ValueError(
+            f"max_scans={max_scans} is smaller than the number of scans of every "
+            "participant; increase it."
+        )
+    return df[df["participant_id"].isin(chosen)].reset_index(drop=True)
+
+
+def _split_participants(participants, test_size, seed, strat):
+    """train_test_split that falls back to an unstratified split when a class
+    is too small to stratify (common for very small local subsets)."""
+    from sklearn.model_selection import train_test_split
+
+    try:
+        return train_test_split(
+            participants, test_size=test_size, random_state=seed, stratify=strat
+        )
+    except ValueError as e:
+        if strat is None:
+            raise
+        logger.warning(
+            "Stratified split not possible (%s); falling back to a random "
+            "participant-level split.", e,
+        )
+        return train_test_split(participants, test_size=test_size, random_state=seed)
+
+
 def _find_orientation(scan_dir: Path, ori: str) -> Optional[Path]:
     """Return the NIfTI path for a given orientation, or None."""
     pattern = _ORI_PATTERNS[ori]
@@ -144,6 +228,12 @@ class SwoopDataset:
     require_all_orientations : bool
         If True (default), skip scans where any orientation NIfTI is missing.
         If False, include them with None for the missing path(s).
+    max_scans : int | None
+        If set, keep only about this many scans (never more) chosen at
+        participant level, with rare classes kept represented.  Intended for
+        quick local runs on a small subset; see ``select_subset``.
+    subset_seed : int
+        Seed for the subset selection (independent of the split seed).
     """
 
     def __init__(
@@ -153,6 +243,8 @@ class SwoopDataset:
         qc_col: str = QC_COL,
         dataset_filter: Optional[list[str]] = None,
         require_all_orientations: bool = True,
+        max_scans: Optional[int] = None,
+        subset_seed: int = 42,
     ):
         self.data_root = Path(data_root)
         self.qc_col = qc_col
@@ -269,6 +361,17 @@ class SwoopDataset:
         for cls, cnt in counts.items():
             logger.info("  %s: %d", INT_TO_STR[cls], cnt)
 
+        # Optional small subset for quick local runs (applied before splitting)
+        if max_scans is not None and max_scans < len(self.df):
+            n_all = len(self.df)
+            self.df = select_subset(self.df, max_scans, seed=subset_seed)
+            logger.info(
+                "Subset: using %d of %d scans (%d participants) — max_scans=%d",
+                len(self.df), n_all, self.df["participant_id"].nunique(), max_scans,
+            )
+            for cls, cnt in self.df["label"].value_counts().sort_index().items():
+                logger.info("  %s: %d", INT_TO_STR[cls], cnt)
+
     # ── accessors ─────────────────────────────────────────────────────────────
 
     def __len__(self) -> int:
@@ -301,8 +404,6 @@ class SwoopDataset:
         Return (train, val, test) views split at participant level to avoid
         data leakage (a participant's multiple timepoints stay together).
         """
-        from sklearn.model_selection import train_test_split
-
         participants = self.df["participant_id"].unique()
         part_label = (
             self.df.groupby("participant_id")["label"]
@@ -312,21 +413,15 @@ class SwoopDataset:
         )
 
         strat = part_label if stratify else None
-        p_trainval, p_test = train_test_split(
-            participants,
-            test_size=test_frac,
-            random_state=seed,
-            stratify=strat,
+        p_trainval, p_test = _split_participants(
+            participants, test_frac, seed, strat
         )
         val_frac_adj = val_frac / (1 - test_frac)
         strat_tv = (
             part_label[np.isin(participants, p_trainval)] if stratify else None
         )
-        p_train, p_val = train_test_split(
-            p_trainval,
-            test_size=val_frac_adj,
-            random_state=seed,
-            stratify=strat_tv,
+        p_train, p_val = _split_participants(
+            p_trainval, val_frac_adj, seed, strat_tv
         )
 
         def _view(parts):
