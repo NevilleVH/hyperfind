@@ -39,6 +39,11 @@ output:
   subdir: local                               # e.g. runs/rf_baseline -> runs/local/rf_baseline,
                                               # so local runs never overwrite full runs
 
+# Synthetic Poor scans locally: output.subdir also redirects output.synthetic_dir, so
+#   python -m scripts.generate_synthetic --config configs/synthetic.yaml configs/local.yaml
+# writes to data/local/synthetic_poor/ (not your full set).  To train on it:
+#   --set data.synthetic_label_file=data/local/synthetic_poor/synthetic_labels.tsv
+
 # Tips for slow machines:
 #   - Model B downloads ImageNet weights on first use; to skip: --set model.pretrained=false
 #   - Model C is the heaviest; shrink it with --set model.target_shape=[64,64,16] --set model.batch_size=2

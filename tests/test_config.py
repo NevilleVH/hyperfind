@@ -95,6 +95,13 @@ def test_subdir_redirects_run_and_nested_cache():
     assert cfg["output"]["cache_dir"] == "runs/local/rf_baseline/iqm_cache"
 
 
+def test_subdir_redirects_synthetic_output_dir():
+    cfg = {"output": {"synthetic_dir": "data/synthetic_poor", "run_dir": "runs/synthetic_validation/tb",
+                      "subdir": "local"}}
+    apply_output_subdir(cfg)
+    assert cfg["output"]["synthetic_dir"] == "data/local/synthetic_poor"
+
+
 def test_subdir_redirects_external_and_data_caches():
     cfg = {"output": {"run_dir": "runs/r", "cache_dir": "elsewhere/cache", "subdir": "local"},
            "data": {"cache_dir": "data/volume_cache_128x128x32"}}

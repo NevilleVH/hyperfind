@@ -39,6 +39,7 @@ from torch.optim.lr_scheduler import CosineAnnealingLR
 from torch.utils.tensorboard import SummaryWriter
 
 from hyperfind.data.swoop_dataset import SwoopDataset as BIDSDataset
+from hyperfind.data.synthetic import load_synthetic_rows
 from hyperfind.data.volume_dataset import make_volume_loader
 from hyperfind.models.resnet3d import HyperfindResNet3D
 from hyperfind.training.losses import HyperfindLoss
@@ -178,15 +179,14 @@ def main(cfg: dict):
     logger.info("Split: train=%d  val=%d  test=%d",
                 len(train_df), len(val_df), len(test_df))
 
-    # Include synthetic Poor scans in training set only
+    # Include synthetic Poor scans in the training set only (and only those derived
+    # from training participants, to avoid leakage into val/test)
     synth_tsv = cfg["data"].get("synthetic_label_file")
-    if synth_tsv and Path(synth_tsv).exists():
+    if synth_tsv:
         import pandas as pd
-        from hyperfind.data.swoop_dataset import RAW_TO_INT
-        synth_df = pd.read_csv(synth_tsv, sep="\t")
-        synth_df["label"] = synth_df["qc_label"].str.lower().map(RAW_TO_INT)
-        synth_df = synth_df.dropna(subset=["label"]).copy()
-        synth_df["label"] = synth_df["label"].astype(int)
+        synth_df = load_synthetic_rows(
+            synth_tsv, train_participants=train_df["participant_id"].unique()
+        )
         train_df = pd.concat([train_df, synth_df], ignore_index=True)
         logger.info("Added %d synthetic Poor scans; total train=%d",
                     len(synth_df), len(train_df))

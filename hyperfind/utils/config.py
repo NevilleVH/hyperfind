@@ -80,6 +80,10 @@ def apply_output_subdir(cfg: dict) -> dict:
             except ValueError:
                 out["cache_dir"] = str(cache.parent / sub / cache.name)
 
+    if out.get("synthetic_dir"):                   # synthetic scan generation writes here
+        synth = Path(out["synthetic_dir"])
+        out["synthetic_dir"] = str(synth.parent / sub / synth.name)
+
     data = cfg.get("data") or {}
     if data.get("cache_dir"):                      # Model C keeps its cache under data:
         cache = Path(data["cache_dir"])
