@@ -20,13 +20,23 @@
 #   sbatch --partition=l40s scripts/slurm_train.sh resnet3d
 #
 # The first positional argument selects the model (default: resnet3d).
+#
+# Email notifications (begin / end / fail):
+#   Set your address once, e.g. in ~/.bashrc, and sbatch picks it up from the
+#   environment (no address is stored in this repository):
+#       export SBATCH_MAIL_USER=you@example.com
+#   or pass it for a single submission:
+#       sbatch --mail-user=you@example.com scripts/slurm_train.sh cnn
+#   Environment variables override #SBATCH lines in this file, and command-line
+#   options override both.  Without an address Slurm falls back to your cluster
+#   username, which usually does not reach an inbox; check a submitted job with
+#       scontrol show job <jobid> | grep MailUser
 
 # ── Resource requests ─────────────────────────────────────────────────────────
 #SBATCH --account=l40sfree
 #SBATCH --job-name=hyperfind
 #SBATCH --output=logs/slurm_%x_%j.out
 #SBATCH --error=logs/slurm_%x_%j.err
-#SBATCH --mail-user=vrnnev001@myuct.ac.za
 #SBATCH --mail-type=BEGIN,END,FAIL
 #SBATCH --time=48:00:00          # l40s partition maximum
 #SBATCH --nodes=1
