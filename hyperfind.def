@@ -21,7 +21,7 @@
 # Notes
 # -----
 # • --nv  passes through NVIDIA GPU drivers from the host (required for GPU)
-# • The container carries NO data — bind-mount your BIDS dataset and outputs:
+# • The container carries NO data — bind-mount your scan data (W1_LF/, W2_LF/) and outputs:
 #     singularity exec --nv \
 #       --bind /scratch/data:/data \
 #       --bind /scratch/runs:/runs \
@@ -114,17 +114,11 @@ From: nvidia/cuda:12.2.2-cudnn8-runtime-ubuntu22.04
     # ── Clean up pip cache ────────────────────────────────────────────────────
     pip cache purge
 
-    # ── Install the hyperfind package itself ───────────────────────────────────
-    # The package source is bind-mounted at runtime; we install in editable
-    # mode so imports resolve without copying source into the image.
-    # At build time we install a placeholder so the import path exists;
-    # the bind-mount at runtime takes precedence via PYTHONPATH (see %runscript).
-    mkdir -p /opt/hyperfind
-    echo "[project]" > /opt/hyperfind/pyproject.toml
-    echo 'name = "hyperfind"' >> /opt/hyperfind/pyproject.toml
-    echo 'version = "0.0.0"' >> /opt/hyperfind/pyproject.toml
-    mkdir -p /opt/hyperfind/hyperfind
-    touch /opt/hyperfind/hyperfind/__init__.py
+    # The hyperfind package itself is NOT installed in the image.  The source is
+    # bind-mounted at runtime (Singularity binds $PWD by default) and imported
+    # from the working directory: `python -m hyperfind.training...` puts the
+    # current directory on sys.path, and pytest finds it via `pythonpath = ["."]`
+    # in pyproject.toml.  Run everything from the repository root.
 
 %runscript
     # Default: drop into a Python shell with the package importable
@@ -153,7 +147,7 @@ From: nvidia/cuda:12.2.2-cudnn8-runtime-ubuntu22.04
             python scripts/generate_synthetic.py --config configs/synthetic.yaml
 
     Run tests:
-        singularity exec hyperfind.sif pytest tests/ -v
+        singularity exec hyperfind.sif python -m pytest tests/ -v
 
     TensorBoard (run on the host, not inside the container):
         tensorboard --logdir runs/

@@ -74,5 +74,26 @@ class TestIQMExtraction:
         feats = extract_iqms(arr)
         assert len(feats) == len(FEATURE_NAMES)
 
+    def test_all_zeros_is_finite_and_warning_free(self):
+        import warnings
+        arr = np.zeros((32, 32, 10), dtype=np.float32)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", RuntimeWarning)
+            feats = extract_iqms(arr)
+        assert np.isfinite(feats).all(), "degenerate input must not yield NaN/inf"
+
+    def test_constant_nonzero_volume_is_finite(self):
+        arr = np.full((32, 32, 10), 50.0, dtype=np.float32)
+        assert np.isfinite(extract_iqms(arr)).all()
+
+    def test_is_degenerate(self):
+        from hyperfind.features.iqm import is_degenerate
+        assert is_degenerate(np.zeros((8, 8, 8), dtype=np.float32))
+        assert is_degenerate(np.full((8, 8, 8), 3.0, dtype=np.float32))
+        bad = _make_volume()
+        bad[0, 0, 0] = np.nan
+        assert is_degenerate(bad)
+        assert not is_degenerate(_make_volume())
+
     def test_feature_names_unique(self):
         assert len(FEATURE_NAMES) == len(set(FEATURE_NAMES))
