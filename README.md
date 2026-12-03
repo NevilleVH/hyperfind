@@ -6,7 +6,7 @@ Three models of increasing capacity are provided and trained on the same data an
 
 | Model | Approach | Input |
 |---|---|---|
-| **A** — Random Forest | Hand-crafted image quality metrics (IQMs): SNR, CNR, sharpness, ghosting, entropy, intensity statistics (20 features) | Axial volume |
+| **A** — Random Forest | Hand-crafted image quality metrics (IQMs): SNR, CNR, sharpness, ghosting, entropy, intensity statistics (20 features) per plane | Axial, coronal and sagittal volumes (`model.mode`: `per_plane`, `shared`, `concat`) |
 | **B** — Siamese MobileNetV2 + attention MIL | Shared ImageNet-pretrained backbone over every slice of each orientation's own acquisition; an attention layer per orientation pools slices into one embedding and shows which slices drove it; a fusion head gives the scan-level prediction, and optional per-orientation auxiliary heads are trained on `quality_AXI/COR/SAG_T2` | Native axial, coronal and sagittal slice bags |
 | **C** — 3D ResNet-18 | 3D CNN with anisotropic convolutions for the thick-slice low-field geometry; optional MedicalNet pretraining | Full 3D volume |
 
@@ -95,7 +95,8 @@ Notes:
 
 - Mixed precision (AMP) is on by default on CUDA; set `training.amp: false` in the config to debug NaN losses.
 - Models are selected by validation balanced accuracy, with early stopping.
-- IQMs (Model A) and normalised volumes (Model B) are cached under `cache_dir`, so only the first run pays the extraction cost. Blank or non-finite scans are excluded from Model A and logged.
+- IQMs (Model A) and normalised volumes (Model B) are cached under `cache_dir`, so only the first run pays the extraction cost. Blank or non-finite scans are excluded from Model A and logged; a blank plane is masked rather than dropping the scan (except in `concat` mode).
+- Model A computes IQMs on each native plane with the thin axis last. `per_plane` trains one forest per plane on `quality_{AXI,COR,SAG}_T2` and takes the worst plane as the overall prediction (matching how `QC_all_T2` is defined); `shared` trains one forest on stacked planes with a plane indicator; `concat` trains on the 60 concatenated features against the overall label. Set with `model.mode` in `configs/rf.yaml`.
 
 ### Running locally on a small subset
 
@@ -199,7 +200,8 @@ hyperfind/
 │   ├── features/
 │   │   └── iqm.py                #   20 image quality metrics for Model A
 │   ├── models/
-│   │   ├── random_forest.py      #   Model A
+│   │   ├── random_forest.py      #   Model A (single forest)
+│   │   ├── rf_planes.py          #   Model A per-plane modes
 │   │   ├── siamese_cnn.py        #   Model B: shared MobileNetV2 backbone
 │   │   ├── mil_attention.py      #   Model B: attention pooling over slices
 │   │   └── resnet3d.py           #   Model C (+ MedicalNet weight loading)
