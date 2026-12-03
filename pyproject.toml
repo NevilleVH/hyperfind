@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "hyperfind"
+version = "0.1.0"
+description = "Automated QC of low-field Hyperfine Swoop paediatric brain MRI"
+requires-python = ">=3.10"
+# Dependencies live in requirements.txt (the container pins its own versions
+# in hyperfind.def), so none are declared here.
+
+[tool.setuptools.packages.find]
+include = ["hyperfind*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# Lets plain `pytest` import the package from the repo root without installing it
+# (e.g. inside the Singularity container, where the source is bind-mounted).
+pythonpath = ["."]
