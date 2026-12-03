@@ -26,15 +26,19 @@ data:
   test_frac: 0.15
 
   # Pre-process and cache volumes as .npy for faster subsequent epochs
-  cache_dir: data/volume_cache_128x128x32
+  cache_dir: data/volume_cache_128x128x48
 
   # DataLoader workers (0 = main process only; safer in containers)
   num_workers: 2
 
 model:
-  # Input spatial size each volume is resized to: (H, W, D)
-  # Keep D ≤ actual slice count; Swoop typically has 30–40 axial slices
-  target_shape: [128, 128, 32]
+  # Input size of each plane volume: (H, W, D).
+  #   H, W  each slice is scaled to fit, keeping its physical aspect ratio (voxel sizes
+  #         from the NIfTI header), and zero-padded; a squashed or truncated head stays so.
+  #   D     slices are centre-padded or centre-cropped, never resampled. Keep it at least
+  #         as large as the largest slice count (the example scans have 36-44); scans with
+  #         more slices are cropped and a warning is logged.
+  target_shape: [128, 128, 48]
 
   # Stem through-plane kernel (3 for anisotropic Swoop voxels; 7 = standard)
   stem_kernel_z: 3
