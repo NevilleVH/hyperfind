@@ -98,6 +98,19 @@ Notes:
 - IQMs (Model A) and normalised volumes (Model B) are cached under `cache_dir`, so only the first run pays the extraction cost. Blank or non-finite scans are excluded from Model A and logged; a blank plane is masked rather than dropping the scan (except in `concat` mode).
 - Model A computes IQMs on each native plane with the thin axis last. `per_plane` trains one forest per plane on `quality_{AXI,COR,SAG}_T2` and takes the worst plane as the overall prediction (matching how `QC_all_T2` is defined); `shared` trains one forest on stacked planes with a plane indicator; `concat` trains on the 60 concatenated features against the overall label. Set with `model.mode` in `configs/rf.yaml`.
 
+### Evaluating predictions
+
+`hyperfind.evaluation` turns a predictions file (one row per scan: `scan_id, label, p_good, p_unsure, p_poor`, optionally `participant_id` and a column to stratify by such as `age_group`) into the three-class metrics, with 95% intervals from resampling participants:
+
+```bash
+python3 -m hyperfind.evaluation.evaluate rf/test_predictions.csv resnet3d/test_predictions.csv \
+    --names rf resnet3d --strata-col age_group --n-boot 1000 --out eval.json
+```
+
+Per grade (Good, Unsure/Borderline, Poor, each against the other two) it reports sensitivity, specificity and AUC, plus their unweighted means (mean sensitivity is the balanced accuracy), accuracy, quadratic-weighted kappa, the share of errors between neighbouring grades and between Good and Poor, and the fraction of Poor scans predicted Good. With two or more files every pair of models is compared on the shared scans (exact McNemar test, and a paired participant-level bootstrap of the difference in macro AUC and kappa), with Holm-adjusted p-values. Strata with fewer than `--min-per-class` scans of any grade are reported without intervals. Metric definitions are in the docstring of `hyperfind/evaluation/metrics.py`; `worst_of_proba` there derives an overall-grade probability from per-plane probabilities (assuming independent planes).
+
+The training scripts do not write predictions files yet.
+
 ### Running locally on a small subset
 
 For development or a quick check on a laptop, layer `configs/local.example.yaml` on top of any model config:
@@ -212,7 +225,10 @@ hyperfind/
 │   │   ├── train_cnn.py
 │   │   ├── train_resnet3d.py
 │   │   └── losses.py             #   EMD + focal + class-weighted loss
-│   ├── evaluation/               #   reserved
+│   ├── evaluation/
+│   │   ├── metrics.py            #   three-class metrics, participant-level intervals, model comparison
+│   │   ├── predictions.py        #   predictions file (scan, rated grade, class probabilities)
+│   │   └── evaluate.py           #   command line: evaluate and compare models from predictions files
 │   └── utils/
 │       ├── config.py             #   multi-file config merge, --set overrides, output subdir
 │       └── device.py             #   auto/cpu/cuda/mps device selection
