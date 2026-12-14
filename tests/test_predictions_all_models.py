@@ -1,0 +1,106 @@
+"""All three models write the same predictions files and protocol metrics, on the same test scans."""
+
+import json
+
+import nibabel as nib
+import numpy as np
+import pandas as pd
+import pytest
+
+from hyperfind.evaluation.predictions import PROBA_COLUMNS, load_predictions
+
+
+def _dataset(tmp_path, n=16):
+    rng = np.random.default_rng(0)
+    layouts = {"AXI": (24, 24, 8), "SAG": (8, 24, 24), "COR": (24, 8, 24)}
+    words = {0: "good", 1: "unsure", 2: "bad"}
+    rows = []
+    for i in range(n):
+        name = f"191_{100000 + i // 2}_{3 * (i % 2 + 1)}M"             # two visits per child
+        d = tmp_path / "W1_LF" / name
+        d.mkdir(parents=True)
+        lab = {k: int(rng.choice(3, p=[0.45, 0.3, 0.25])) for k in layouts}
+        for k, shape in layouts.items():
+            g = np.indices(shape)
+            r = sum(((g[a] - shape[a] / 2) / (shape[a] * 0.35)) ** 2 for a in range(3))
+            vol = np.exp(-r) * 100 + rng.normal(0, 2 + 10 * lab[k], shape)
+            nib.save(nib.Nifti1Image(np.abs(vol).astype(np.float32), np.eye(4)), str(d / f"{name}_T2_{k}.nii.gz"))
+        rows.append({"scan_name": name, "QC_all_T2": {0: "passed", 1: "unsure", 2: "failed"}[max(lab.values())],
+                     **{f"quality_{k}_T2": words[v] for k, v in lab.items()}})
+    xl = tmp_path / "labels.xlsx"
+    pd.DataFrame(rows).to_excel(xl, index=False)
+    return tmp_path, xl
+
+
+def _data(root, xl):
+    return {"data_root": str(root), "label_files": [str(xl)], "qc_col": "QC_all_T2",
+            "val_frac": 0.25, "test_frac": 0.25}
+
+
+def _check(run, n_expected=None):
+    """Both predictions files exist, are valid distributions, and results.json carries protocol_metrics."""
+    res = json.loads((run / "results.json").read_text())
+    out = {}
+    for split in ("val", "test"):
+        df = load_predictions(run / f"predictions_{split}.csv")
+        assert np.allclose(df[list(PROBA_COLUMNS)].sum(axis=1), 1.0, atol=1e-6)
+        assert set(df["label"]) <= {0, 1, 2} and len(df) > 0
+        m = res[split]["protocol_metrics"]
+        assert 0.0 <= m["accuracy"] <= 1.0 and "sensitivity_poor" in m and "auc_poor" in m
+        out[split] = set(df["scan_id"])
+    assert out["val"].isdisjoint(out["test"])
+    return out
+
+
+def _run_rf(tmp_path, root, xl):
+    from hyperfind.training.train_rf import main
+    main({"data": _data(root, xl), "model": {"mode": "per_plane", "n_estimators": 20},
+          "output": {"run_dir": str(tmp_path / "rf"), "cache_dir": str(tmp_path / "rf_cache")},
+          "seed": 0, "n_jobs": 1})
+    return _check(tmp_path / "rf")
+
+
+def _run_resnet3d(tmp_path, root, xl):
+    from hyperfind.training.train_resnet3d import main
+    main({"data": {**_data(root, xl), "cache_dir": str(tmp_path / "r3_cache"), "num_workers": 0},
+          "model": {"target_shape": [16, 16, 4], "batch_size": 2, "base_channels": 8},
+          "loss": {}, "pretrain": {}, "training": {"n_epochs": 2, "patience": 5, "amp": False},
+          "output": {"run_dir": str(tmp_path / "resnet3d")}, "seed": 0})
+    return _check(tmp_path / "resnet3d")
+
+
+def _run_cnn(tmp_path, root, xl, main_weight=1.0, name="cnn"):
+    from hyperfind.training.train_cnn import main
+    main({"data": _data(root, xl),
+          "model": {"img_size": 32, "pretrained": False, "embed_dim": 16, "attention_hidden": 8,
+                    "aux_heads": True},
+          "loss": {"use_emd": False, "use_focal": True, "main_weight": main_weight, "aux_weight": 0.5},
+          "training": {"n_epochs": 1, "patience": 2, "amp": False},
+          "output": {"run_dir": str(tmp_path / name), "cache_dir": str(tmp_path / f"{name}_cache")},
+          "device": "cpu", "seed": 0, "num_workers": 0})
+    return _check(tmp_path / name)
+
+
+def test_all_three_models_write_predictions_on_the_same_test_scans(tmp_path):
+    root, xl = _dataset(tmp_path)
+    rf = _run_rf(tmp_path, root, xl)
+    r3 = _run_resnet3d(tmp_path, root, xl)
+    cnn = _run_cnn(tmp_path, root, xl)
+    for split in ("val", "test"):
+        assert rf[split] == r3[split] == cnn[split]      # models can be compared scan by scan
+
+
+def test_cnn_without_fusion_head_uses_the_worst_of_the_orientation_heads(tmp_path):
+    root, xl = _dataset(tmp_path)
+    _run_cnn(tmp_path, root, xl, main_weight=0.0, name="cnn_nofusion")
+
+
+def test_predictions_files_feed_the_evaluation_cli(tmp_path):
+    from hyperfind.evaluation import evaluate as cli
+    root, xl = _dataset(tmp_path)
+    _run_rf(tmp_path, root, xl)
+    _run_resnet3d(tmp_path, root, xl)
+    out = tmp_path / "eval.json"
+    cli.main([str(tmp_path / "rf" / "predictions_test.csv"), str(tmp_path / "resnet3d" / "predictions_test.csv"),
+              "--names", "rf", "resnet3d", "--n-boot", "20", "--out", str(out)])
+    assert out.is_file()

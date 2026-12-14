@@ -231,3 +231,25 @@ def test_cli_compares_models_and_writes_json(tmp_path):
     assert res["models"]["rf"]["n_participants"] == 40
     assert json.loads(out.read_text())["models"]["cnn"]["metrics"]["macro_auc"]["estimate"] > \
         res["models"]["rf"]["metrics"]["macro_auc"]["estimate"]
+
+
+# ── export_predictions / softmax (shared by the three training scripts) ───────
+
+def test_softmax_is_stable_and_normalised():
+    from hyperfind.evaluation.predictions import softmax
+    p = softmax(np.array([[1000.0, 1001.0, 999.0], [0.0, 0.0, 0.0]]))
+    assert np.isfinite(p).all() and np.allclose(p.sum(axis=1), 1.0)
+    assert np.allclose(p[1], 1 / 3) and p[0].argmax() == 1
+
+
+def test_export_predictions_writes_a_loadable_file_and_matching_metrics(tmp_path):
+    from hyperfind.evaluation.predictions import export_predictions, load_predictions
+    rng = np.random.default_rng(0)
+    y = rng.integers(0, 3, 60)
+    proba = rng.dirichlet(np.ones(3), 60)
+    ids = [f"191_{1000 + i // 2}_{3 * (i % 2 + 1)}M" for i in range(60)]
+    out = export_predictions(tmp_path / "run", "test", ids, y, proba)
+    df = load_predictions(tmp_path / "run" / "predictions_test.csv")
+    assert list(df["scan_id"]) == ids and (df["label"].to_numpy() == y).all()
+    assert np.allclose(df[["p_good", "p_unsure", "p_poor"]].to_numpy(), proba)
+    assert out == point_metrics(y, proba)

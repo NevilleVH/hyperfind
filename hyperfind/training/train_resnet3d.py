@@ -30,6 +30,7 @@ no loss in model quality.  Disable via config: training.amp: false.
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import random
 from pathlib import Path
@@ -44,6 +45,8 @@ from torch.optim.lr_scheduler import CosineAnnealingLR
 from torch.utils.tensorboard import SummaryWriter
 
 from hyperfind.data.plane_labels import PLANES, plane_labels
+from hyperfind.evaluation.metrics import worst_of_proba
+from hyperfind.evaluation.predictions import export_predictions, softmax
 from hyperfind.data.swoop_dataset import IGNORE_LABEL, SwoopDataset
 from hyperfind.data.synthetic import load_synthetic_rows
 from hyperfind.data.volume_dataset import make_volume_loader
@@ -109,6 +112,7 @@ def run_epoch(
     device: torch.device,
     grad_clip: float = 1.0,
     scaler: GradScaler | None = None,
+    predictions: dict | None = None,
 ) -> dict[str, float]:
     """Run one epoch; returns dict of scalar metrics.
 
@@ -121,6 +125,11 @@ def run_epoch(
     scaler : GradScaler | None
         AMP gradient scaler.  Pass None to disable mixed precision (CPU or
         when training.amp is false in config).
+    predictions : dict | None
+        If given, filled with ``scan_ids`` (needs ``scan_id`` in each batch), ``y`` (overall
+        labels) and ``proba`` (n, 3), the probability of each overall grade.  The model gives
+        one softmax per plane, combined as the worst grade over the usable planes assuming the
+        planes are independent (``worst_of_proba``).
     """
     is_train = optimizer is not None
     model.train(is_train)
@@ -130,6 +139,7 @@ def run_epoch(
 
     total_loss, n_loss = 0.0, 0
     preds_l, valid_l, plane_lab_l, overall_l = [], [], [], []
+    proba_l, ids_l = [], []
 
     with torch.set_grad_enabled(is_train):
         for batch in loader:
@@ -174,10 +184,17 @@ def run_epoch(
             valid_l.append(valid.cpu().numpy())
             plane_lab_l.append(p_lab.cpu().numpy())
             overall_l.append(batch["label"].numpy())
+            if predictions is not None:
+                proba_l.append(softmax(logits.detach().float().cpu().numpy()))
+                ids_l.extend(batch["scan_id"])
 
     preds, valid = np.concatenate(preds_l), np.concatenate(valid_l)
     plane_lab, labels = np.concatenate(plane_lab_l), np.concatenate(overall_l)
     overall = worst_of(preds, valid)
+    if predictions is not None:
+        predictions["scan_ids"] = ids_l
+        predictions["y"] = labels
+        predictions["proba"] = worst_of_proba(np.concatenate(proba_l), valid)
 
     f1_per_class = f1_score(labels, overall, average=None, labels=[0, 1, 2], zero_division=0)
     out = {
@@ -351,7 +368,9 @@ def main(cfg: dict):
     logger.info("Loading best checkpoint for test evaluation...")
     best_model = HyperfindResNet3D.load(best_ckpt_path, **model_kwargs).to(device)
 
-    test_m = run_epoch(best_model, test_loader, criteria, None, device)
+    val_pred, test_pred = {}, {}
+    val_m  = run_epoch(best_model, val_loader,  criteria, None, device, predictions=val_pred)
+    test_m = run_epoch(best_model, test_loader, criteria, None, device, predictions=test_pred)
     logger.info(
         "TEST  loss=%.4f  bal_acc=%.4f  kappa=%.4f  "
         "F1[good=%.3f  unsure=%.3f  poor=%.3f]",
@@ -362,6 +381,14 @@ def main(cfg: dict):
         f"{n}={test_m[f'bal_acc_{n}']:.3f}" for n in PLANES if f"bal_acc_{n}" in test_m))
     for name, val in test_m.items():
         writer.add_scalar(f"test/{name}", val, 0)
+
+    # per-scan probabilities (input to hyperfind.evaluation.evaluate) and the protocol metrics from them
+    results = {"best_val_balanced_accuracy": best_val_bal_acc}
+    for split, metrics, pred in [("val", val_m, val_pred), ("test", test_m, test_pred)]:
+        results[split] = {**metrics, "protocol_metrics": export_predictions(
+            out_dir, split, pred["scan_ids"], pred["y"], pred["proba"])}
+    with open(out_dir / "results.json", "w") as f:
+        json.dump(results, f, indent=2)
 
     writer.close()
     logger.info("Done. Best checkpoint: %s", best_ckpt_path)

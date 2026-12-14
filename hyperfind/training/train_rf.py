@@ -40,8 +40,7 @@ from torch.utils.tensorboard import SummaryWriter
 from hyperfind.data.slice_dataset import DEFAULT_SLICE_AXES
 from hyperfind.data.swoop_dataset import SwoopDataset, INT_TO_STR, N_CLASSES
 from hyperfind.data.plane_labels import plane_labels
-from hyperfind.evaluation.metrics import point_metrics
-from hyperfind.evaluation.predictions import save_predictions
+from hyperfind.evaluation.predictions import export_predictions
 from hyperfind.features.iqm import FEATURE_NAMES, extract_iqms, is_degenerate
 from hyperfind.models.rf_planes import IGNORE, MODES, PLANES, PlaneFeatures, PlaneRF
 from hyperfind.utils.config import add_config_args, load_config
@@ -154,8 +153,6 @@ def evaluate(model: PlaneRF, f: PlaneFeatures, split: str, writer: SummaryWriter
         f = f.complete()
     preds = model.predict(f)
     out = {"split": split, "overall": _scores(f.y, preds)}
-    # Metrics as defined in protocol Section 3.6: the predicted grade is the most probable one.
-    out["protocol_metrics"] = point_metrics(f.y, model.predict_proba(f))
 
     o = out["overall"]
     writer.add_scalar(f"{split}/balanced_accuracy", o["balanced_accuracy"], step)
@@ -254,10 +251,10 @@ def main(cfg: dict):
     results = {"mode": mode}
     for split, f in [("val", f_val), ("test", f_test)]:
         results[split] = evaluate(model, f, split, writer, 0)
-        # per-scan probabilities for hyperfind.evaluation.evaluate (confidence intervals, model comparison)
+        # per-scan probabilities for hyperfind.evaluation.evaluate, and the protocol (Section 3.6) metrics
         fs = f.complete() if mode == "concat" else f
-        pred_path = save_predictions(run_dir / f"predictions_{split}.csv", fs.names, fs.y, model.predict_proba(fs))
-        logger.info("%s predictions saved to %s", split, pred_path)
+        results[split]["protocol_metrics"] = export_predictions(
+            run_dir, split, fs.names, fs.y, model.predict_proba(fs))
 
     # 6. Save
     model_path = run_dir / "rf_model.joblib"

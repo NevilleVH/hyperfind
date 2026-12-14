@@ -109,7 +109,15 @@ python3 -m hyperfind.evaluation.evaluate rf/test_predictions.csv resnet3d/test_p
 
 Per grade (Good, Unsure/Borderline, Poor, each against the other two) it reports sensitivity, specificity and AUC, plus their unweighted means (mean sensitivity is the balanced accuracy), accuracy, quadratic-weighted kappa, the share of errors between neighbouring grades and between Good and Poor, and the fraction of Poor scans predicted Good. With two or more files every pair of models is compared on the shared scans (exact McNemar test, and a paired participant-level bootstrap of the difference in macro AUC and kappa), with Holm-adjusted p-values. Strata with fewer than `--min-per-class` scans of any grade are reported without intervals. Metric definitions are in the docstring of `hyperfind/evaluation/metrics.py`; `worst_of_proba` there derives an overall-grade probability from per-plane probabilities (assuming independent planes).
 
-`train_rf.py` writes `predictions_val.csv` and `predictions_test.csv` into its run directory, and `results.json` has a `protocol_metrics` block (the point estimates above, computed from the probabilities). For the per-plane and shared modes the overall-grade probabilities come from `worst_of_proba`, so the predicted grade is the most probable one and can differ from the "worst of the plane predictions" used in the older `overall` block. `train_cnn.py` and `train_resnet3d.py` do not write predictions files yet.
+All three training scripts finish by calling `export_predictions` (in `hyperfind/evaluation/predictions.py`) for their validation and test scans. It writes `predictions_val.csv` and `predictions_test.csv` into the run directory, and each `results.json` has a `protocol_metrics` block: the point estimates above, computed from the probabilities (the predicted grade is the most probable one). The splits are identical across models (same seed and dataset), so the files can be compared scan by scan. How each model's overall-grade probability is obtained:
+
+| Model | Overall-grade probability |
+|---|---|
+| A (RF) | `concat`: the single forest. `per_plane` / `shared`: the planes' probabilities combined with `worst_of_proba` |
+| B (CNN) | the fused head's softmax; with `loss.main_weight: 0` (no fusion head), the worst of the three orientation heads via `worst_of_proba` |
+| C (3D ResNet) | one softmax per plane, combined with `worst_of_proba` |
+
+`worst_of_proba` assumes the planes are independent, which is an approximation. Models B and C evaluate the best-validation checkpoint, so their `val` predictions are from that checkpoint, not the last epoch. For A and C the older `overall` block in `results.json` uses "the worst of the plane predictions", which can differ slightly from `protocol_metrics`; for B the fused head's prediction is the same in both.
 
 ### Running locally on a small subset
 
