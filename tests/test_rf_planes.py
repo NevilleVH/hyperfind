@@ -6,6 +6,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from hyperfind.evaluation.predictions import PROBA_COLUMNS, load_predictions
 from hyperfind.features.iqm import FEATURE_NAMES
 from hyperfind.models.rf_planes import IGNORE, MODES, PLANES, PlaneFeatures, PlaneRF
 
@@ -175,6 +176,12 @@ def test_train_rf_end_to_end(tmp_path, mode):
         assert ("planes" in res[split]) == (mode != "concat")
     assert len(list((tmp_path / "cache").glob("*_iqm.npy"))) == 14 * 3     # three planes per scan
     assert (tmp_path / "run" / "rf_model.joblib").is_file()
+    for split in ("val", "test"):
+        pred = load_predictions(tmp_path / "run" / f"predictions_{split}.csv")
+        assert len(pred) == sum(map(sum, res[split]["overall"]["confusion_matrix"]))
+        assert np.allclose(pred[list(PROBA_COLUMNS)].sum(axis=1), 1.0)
+        assert set(pred["label"]) <= {0, 1, 2}
+        assert 0.0 <= res[split]["protocol_metrics"]["accuracy"] <= 1.0
 
 
 def test_unknown_mode_in_config_is_rejected(tmp_path):
@@ -184,3 +191,48 @@ def test_unknown_mode_in_config_is_rejected(tmp_path):
            "model": {"mode": "axial"}, "output": {"run_dir": str(tmp_path / "run")}}
     with pytest.raises(ValueError, match="model.mode"):
         main(cfg)
+
+
+# ── probabilities ─────────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("mode", MODES)
+def test_predict_proba_is_a_distribution_over_the_three_grades(mode):
+    f = _features(300, seed=1)
+    m = PlaneRF(mode, **RF).fit(f)
+    p = m.predict_proba(f)
+    assert p.shape == (len(f), 3)
+    assert np.allclose(p.sum(axis=1), 1.0) and (p >= 0).all()
+    # the planes carry the signal, so the most probable grade is right far more often than chance
+    assert (p.argmax(1) == f.y).mean() > 0.6
+
+
+def test_overall_proba_is_worst_of_the_planes():
+    f = _features(240, seed=2)
+    m = PlaneRF("per_plane", **RF).fit(f)
+    pp = m.predict_planes_proba(f)
+    assert pp.shape == (len(f), 3, 3)
+    p = m.predict_proba(f)
+    # P(Good overall) is the product of the planes' P(Good)
+    assert np.allclose(p[:, 0], pp[:, :, 0].prod(axis=1))
+
+
+def test_unusable_plane_drops_out_of_the_overall_probability():
+    f = _features(240, seed=3)
+    m = PlaneRF("per_plane", **RF).fit(f)
+    pp = m.predict_planes_proba(f)
+    valid = f.valid.copy()
+    valid[:, 2] = False
+    g = PlaneFeatures(f.F, valid, f.planes, f.y, f.names)
+    p = m.predict_proba(g)
+    assert np.allclose(p[:, 0], pp[:, :2, 0].prod(axis=1))
+    assert np.allclose(p.sum(axis=1), 1.0)
+
+
+def test_grade_missing_from_training_gets_zero_probability():
+    f = _features(200, seed=4)
+    keep = (f.planes != 2).all(axis=1)               # no Poor in any plane
+    g = f.select(keep)
+    m = PlaneRF("per_plane", **RF).fit(g)
+    p = m.predict_proba(g)
+    assert p.shape == (len(g), 3)
+    assert np.allclose(p[:, 2], 0.0)

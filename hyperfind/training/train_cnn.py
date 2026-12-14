@@ -44,9 +44,11 @@ from hyperfind.data.swoop_dataset import (
     IGNORE_LABEL,
     INT_TO_STR,
     N_CLASSES,
-    SwoopDataset as BIDSDataset,
+    SwoopDataset,
 )
 from hyperfind.data.synthetic import load_synthetic_rows
+from hyperfind.evaluation.metrics import worst_of_proba
+from hyperfind.evaluation.predictions import export_predictions, softmax
 from hyperfind.data.slice_dataset import SliceBagDataset, make_loader
 from hyperfind.models.siamese_cnn import SiameseMILCNN
 from hyperfind.training.losses import HyperfindLoss
@@ -119,9 +121,12 @@ def run_epoch(
     Returns
     -------
     dict with ``loss`` (total), ``main_loss``, ``aux_loss`` (0 if unused),
-    ``labels`` / ``preds`` (N,) for the fused head, and ``ori_labels`` /
-    ``ori_preds`` (N, 3) per orientation (labels may be IGNORE_LABEL;
-    ``ori_preds`` is None without auxiliary heads).
+    ``labels`` / ``preds`` (N,) for the fused head, ``scan_ids`` and ``proba`` (N, 3)
+    (the probability of each overall grade: the fused head's softmax, or without a
+    fusion head the worst of the three orientations' softmax outputs, assuming
+    independent orientations), and ``ori_labels`` / ``ori_preds`` (N, 3) per
+    orientation (labels may be IGNORE_LABEL; ``ori_preds`` is None without
+    auxiliary heads).
     """
     training   = optimiser is not None
     amp_device = device.type if device.type in ("cuda", "cpu") else "cpu"
@@ -131,6 +136,7 @@ def run_epoch(
     total = main_total = aux_total = 0.0
     n_aux = n_skipped = 0
     all_labels, all_preds, all_ori_labels, all_ori_preds = [], [], [], []
+    all_proba, all_ids = [], []
 
     for batch in loader:
         # batch_size=1 from DataLoader; unpack the list
@@ -183,6 +189,12 @@ def run_epoch(
             logits.argmax().item() if logits is not None
             else int(aux.argmax(dim=1).max().item())          # worst of the three planes
         )
+        if logits is not None:
+            all_proba.append(softmax(logits.detach().float().cpu().numpy()))
+        else:                                           # worst of the three orientations
+            plane_p = softmax(aux.detach().float().cpu().numpy(), axis=1)
+            all_proba.append(worst_of_proba(plane_p[None])[0])
+        all_ids.append(batch["scan_id"][0])
         all_ori_labels.append(ori_lab.cpu().numpy())
         if aux is not None:
             all_ori_preds.append(aux.argmax(dim=1).cpu().numpy())
@@ -196,6 +208,8 @@ def run_epoch(
         "aux_loss": aux_total / max(n_aux, 1),
         "labels": np.array(all_labels),
         "preds": np.array(all_preds),
+        "scan_ids": all_ids,
+        "proba": np.array(all_proba).reshape(-1, N_CLASSES),
         "ori_labels": np.array(all_ori_labels).reshape(-1, 3),
         "ori_preds": np.array(all_ori_preds).reshape(-1, 3) if all_ori_preds else None,
     }
@@ -230,12 +244,18 @@ def evaluate(
     criterion: HyperfindLoss,
     device: torch.device,
     split: str,
-    writer: SummaryWriter,
+    writer: SummaryWriter | None,
     epoch: int,
     aux_criteria: dict[str, HyperfindLoss] | None = None,
     aux_weight: float = 0.0,
     main_weight: float = 1.0,
+    run_dir: Path | None = None,
 ) -> dict:
+    """
+    Evaluate on ``loader``.  ``writer=None`` skips TensorBoard logging.  With ``run_dir`` the
+    per-scan probabilities are written to ``predictions_<split>.csv`` and the protocol metrics
+    (computed from them) are returned under ``protocol_metrics``.
+    """
     res = run_epoch(model, loader, criterion, None, device,
                     aux_criteria=aux_criteria, aux_weight=aux_weight,
                     main_weight=main_weight)
@@ -252,24 +272,29 @@ def evaluate(
     )
     ori = orientation_metrics(res)
 
-    writer.add_scalar(f"{split}/loss",              loss,  epoch)
-    writer.add_scalar(f"{split}/balanced_accuracy", bacc,  epoch)
-    writer.add_scalar(f"{split}/quadratic_kappa",   kappa, epoch)
-    for cls_idx in range(N_CLASSES):
-        cls_name = INT_TO_STR[cls_idx]
-        f1 = report.get(cls_name, {}).get("f1-score", 0.0)
-        writer.add_scalar(f"{split}/f1_{cls_name.replace('/', '_')}", f1, epoch)
-    for k, v in ori.items():
-        writer.add_scalar(f"{split}/{k}", v, epoch)
+    if writer is not None:
+        writer.add_scalar(f"{split}/loss",              loss,  epoch)
+        writer.add_scalar(f"{split}/balanced_accuracy", bacc,  epoch)
+        writer.add_scalar(f"{split}/quadratic_kappa",   kappa, epoch)
+        for cls_idx in range(N_CLASSES):
+            cls_name = INT_TO_STR[cls_idx]
+            f1 = report.get(cls_name, {}).get("f1-score", 0.0)
+            writer.add_scalar(f"{split}/f1_{cls_name.replace('/', '_')}", f1, epoch)
+        for k, v in ori.items():
+            writer.add_scalar(f"{split}/{k}", v, epoch)
 
     logger.info(
         "Epoch %3d  %s — loss=%.4f  bacc=%.4f  kappa=%.4f%s",
         epoch, split.upper(), loss, bacc, kappa,
         ("  | " + "  ".join(f"{k}={v:.3f}" for k, v in ori.items())) if ori else "",
     )
-    return {"loss": loss, "balanced_accuracy": bacc, "quadratic_kappa": kappa,
-            "classification_report": report, "aux_loss": res["aux_loss"],
-            "orientation": ori}
+    out = {"loss": loss, "balanced_accuracy": bacc, "quadratic_kappa": kappa,
+           "classification_report": report, "aux_loss": res["aux_loss"],
+           "orientation": ori}
+    if run_dir is not None:
+        out["protocol_metrics"] = export_predictions(
+            run_dir, split, res["scan_ids"], labels, res["proba"])
+    return out
 
 
 # ── main ─────────────────────────────────────────────────────────────────────
@@ -283,7 +308,7 @@ def main(cfg: dict):
     logger.info("Using device: %s", device)
 
     # ── data ──────────────────────────────────────────────────────────────────
-    full_ds = BIDSDataset(
+    full_ds = SwoopDataset(
         data_root=cfg["data"]["data_root"],
         label_files=cfg["data"]["label_files"],
         qc_col=cfg["data"].get("qc_col", "QC_all_T2"),
@@ -291,7 +316,7 @@ def main(cfg: dict):
         max_scans=cfg["data"].get("max_scans"),
         subset_seed=cfg.get("seed", 42),
     )
-    train_bids, val_bids, test_bids = full_ds.split(
+    train_swoop, val_swoop, test_swoop = full_ds.split(
         val_frac=cfg["data"].get("val_frac", 0.15),
         test_frac=cfg["data"].get("test_frac", 0.15),
         seed=cfg.get("seed", 42),
@@ -303,30 +328,30 @@ def main(cfg: dict):
     if synth_tsv:
         import pandas as pd
         synth_df = load_synthetic_rows(
-            synth_tsv, train_participants=train_bids.df["participant_id"].unique()
+            synth_tsv, train_participants=train_swoop.df["participant_id"].unique()
         )
-        train_bids.df = pd.concat([train_bids.df, synth_df], ignore_index=True)
+        train_swoop.df = pd.concat([train_swoop.df, synth_df], ignore_index=True)
         logger.info(
             "Added %d synthetic Poor scans; total train=%d",
-            len(synth_df), len(train_bids),
+            len(synth_df), len(train_swoop),
         )
 
     cache_dir = Path(cfg["output"].get("cache_dir", run_dir / "vol_cache"))
     img_size  = cfg["model"].get("img_size", 224)
 
-    def _make_slice_ds(bids_ds, shuffle):
-        sds = SliceBagDataset(bids_ds, img_size=img_size, cache_dir=cache_dir,
+    def _make_slice_ds(swoop_ds, shuffle):
+        sds = SliceBagDataset(swoop_ds, img_size=img_size, cache_dir=cache_dir,
                               slice_axes=cfg["data"].get("slice_axes"))
         return make_loader(sds, shuffle=shuffle,
                            num_workers=cfg.get("num_workers", 4),
                            pin_memory=(device.type == "cuda"))
 
-    train_loader = _make_slice_ds(train_bids, shuffle=True)
-    val_loader   = _make_slice_ds(val_bids,   shuffle=False)
-    test_loader  = _make_slice_ds(test_bids,  shuffle=False)
+    train_loader = _make_slice_ds(train_swoop, shuffle=True)
+    val_loader   = _make_slice_ds(val_swoop,   shuffle=False)
+    test_loader  = _make_slice_ds(test_swoop,  shuffle=False)
 
     logger.info("Train=%d  Val=%d  Test=%d scans",
-                len(train_bids), len(val_bids), len(test_bids))
+                len(train_swoop), len(val_swoop), len(test_swoop))
 
     # ── model ─────────────────────────────────────────────────────────────────
     model_cfg = cfg.get("model", {})
@@ -353,7 +378,7 @@ def main(cfg: dict):
     logger.info("Trainable parameters: %s", f"{model.n_trainable_params():,}")
 
     # ── loss, optimiser, scheduler ────────────────────────────────────────────
-    class_weights = compute_class_weights(train_bids.labels, N_CLASSES, device)
+    class_weights = compute_class_weights(train_swoop.labels, N_CLASSES, device)
     criterion = HyperfindLoss.from_config(cfg, class_weights=class_weights).to(device)
 
     # Auxiliary per-orientation losses (class weights from each orientation's own
@@ -363,7 +388,7 @@ def main(cfg: dict):
         aux_weight = float(cfg.get("loss", {}).get("aux_weight", 0.5))
         aux_criteria = {}
         for ori, key in zip(ORIENTATIONS, ("axi", "cor", "sag")):
-            lab = train_bids.df[f"label_{key}"].to_numpy()
+            lab = train_swoop.df[f"label_{key}"].to_numpy()
             lab = lab[lab != IGNORE_LABEL]
             w = compute_class_weights(lab, N_CLASSES, device) if len(lab) else None
             aux_criteria[ori] = HyperfindLoss.from_config(cfg, class_weights=w).to(device)
@@ -439,11 +464,16 @@ def main(cfg: dict):
 
     test_metrics = evaluate(model, test_loader, criterion, device, "test", writer, epoch,
                                  aux_criteria=aux_criteria, aux_weight=aux_weight,
-                                 main_weight=main_weight)
+                                 main_weight=main_weight, run_dir=run_dir)
+    # validation scans with the best checkpoint too (not logged to TensorBoard: it already has every epoch)
+    val_metrics = evaluate(model, val_loader, criterion, device, "val", None, epoch,
+                           aux_criteria=aux_criteria, aux_weight=aux_weight,
+                           main_weight=main_weight, run_dir=run_dir)
 
     results = {
         "best_val_balanced_accuracy": best_bacc,
         "best_epoch": int(ckpt["epoch"]),
+        "val": val_metrics,
         "test": test_metrics,
     }
     with open(run_dir / "results.json", "w") as f:

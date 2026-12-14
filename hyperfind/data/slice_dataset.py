@@ -48,7 +48,7 @@ import torch
 import torch.nn.functional as F
 from torch.utils.data import DataLoader, Dataset
 
-from hyperfind.data.swoop_dataset import IGNORE_LABEL, SwoopDataset as BIDSDataset
+from hyperfind.data.swoop_dataset import IGNORE_LABEL, SwoopDataset
 
 logger = logging.getLogger(__name__)
 
@@ -115,7 +115,7 @@ class SliceBagDataset(Dataset):
 
     Parameters
     ----------
-    bids_dataset : SwoopDataset
+    swoop_dataset : SwoopDataset
     img_size : int
         Target spatial size after resize (default 224).
     cache_dir : Path | None
@@ -128,12 +128,12 @@ class SliceBagDataset(Dataset):
 
     def __init__(
         self,
-        bids_dataset: BIDSDataset,
+        swoop_dataset: SwoopDataset,
         img_size: int = 224,
         cache_dir: Optional[Path] = None,
         slice_axes: Optional[dict[str, int]] = None,
     ):
-        self.ds = bids_dataset
+        self.ds = swoop_dataset
         self.img_size = img_size
         self.slice_axes = {**DEFAULT_SLICE_AXES, **(slice_axes or {})}
         self.cache_dir = Path(cache_dir) if cache_dir else None

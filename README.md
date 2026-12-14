@@ -109,7 +109,15 @@ python3 -m hyperfind.evaluation.evaluate rf/test_predictions.csv resnet3d/test_p
 
 Per grade (Good, Unsure/Borderline, Poor, each against the other two) it reports sensitivity, specificity and AUC, plus their unweighted means (mean sensitivity is the balanced accuracy), accuracy, quadratic-weighted kappa, the share of errors between neighbouring grades and between Good and Poor, and the fraction of Poor scans predicted Good. With two or more files every pair of models is compared on the shared scans (exact McNemar test, and a paired participant-level bootstrap of the difference in macro AUC and kappa), with Holm-adjusted p-values. Strata with fewer than `--min-per-class` scans of any grade are reported without intervals. Metric definitions are in the docstring of `hyperfind/evaluation/metrics.py`; `worst_of_proba` there derives an overall-grade probability from per-plane probabilities (assuming independent planes).
 
-The training scripts do not write predictions files yet.
+All three training scripts finish by calling `export_predictions` (in `hyperfind/evaluation/predictions.py`) for their validation and test scans. It writes `predictions_val.csv` and `predictions_test.csv` into the run directory, and each `results.json` has a `protocol_metrics` block: the point estimates above, computed from the probabilities (the predicted grade is the most probable one). The splits are identical across models (same seed and dataset), so the files can be compared scan by scan. How each model's overall-grade probability is obtained:
+
+| Model | Overall-grade probability |
+|---|---|
+| A (RF) | `concat`: the single forest. `per_plane` / `shared`: the planes' probabilities combined with `worst_of_proba` |
+| B (CNN) | the fused head's softmax; with `loss.main_weight: 0` (no fusion head), the worst of the three orientation heads via `worst_of_proba` |
+| C (3D ResNet) | one softmax per plane, combined with `worst_of_proba` |
+
+`worst_of_proba` assumes the planes are independent, which is an approximation. Models B and C evaluate the best-validation checkpoint, so their `val` predictions are from that checkpoint, not the last epoch. For A and C the older `overall` block in `results.json` uses "the worst of the plane predictions", which can differ slightly from `protocol_metrics`; for B the fused head's prediction is the same in both.
 
 ### Running locally on a small subset
 
@@ -169,8 +177,16 @@ Synthetic scans are added to the **training set only**, and only those whose *so
 mkdir -p logs
 sbatch scripts/slurm_train.sh resnet3d      # default
 sbatch scripts/slurm_train.sh cnn
-sbatch scripts/slurm_train.sh rf
 ```
+
+Model A is CPU-only and has its own script, which requests no GPU and sets the number of forest workers from `--cpus-per-task`:
+
+```bash
+sbatch scripts/slurm_rf.sh
+sbatch scripts/slurm_rf.sh --set model.mode=concat --set output.run_dir=runs/rf_concat
+```
+
+Its default partition (`ada`) and account (`l40sfree`) are unverified guesses; check which CPU partition you are authorised for and override with `--partition` / `--account`.
 
 Update `--mail-user` in the script to your own address before submitting.
 
@@ -233,7 +249,8 @@ hyperfind/
 │       ├── config.py             #   multi-file config merge, --set overrides, output subdir
 │       └── device.py             #   auto/cpu/cuda/mps device selection
 ├── scripts/
-│   ├── slurm_train.sh            #   SLURM batch script (L40S)
+│   ├── slurm_train.sh            #   SLURM batch script for Models B and C (L40S GPU)
+│   ├── slurm_rf.sh               #   SLURM batch script for Model A (CPU only)
 │   └── generate_synthetic.py     #   offline synthetic Poor scan generation
 ├── tests/                        # pytest suite
 ├── .github/workflows/tests.yml   # CI: run tests on PRs and pushes to main

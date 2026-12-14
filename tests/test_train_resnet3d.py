@@ -166,3 +166,14 @@ def test_checkpoint_is_saved_even_if_validation_score_is_zero(tmp_path, monkeypa
     root, xl = _dataset(tmp_path, 8)
     mod.main(_cfg(tmp_path, "none", root, xl))
     assert (tmp_path / "run_none" / "best_model.pt").is_file()
+
+
+def test_run_epoch_collects_overall_probabilities_with_a_blank_plane():
+    model = HyperfindResNet3D(num_classes=3, base_channels=8)
+    batches = [{**_batch(seed=s), "scan_id": [f"191_{s}{i}_3M" for i in range(4)]} for s in (1, 2)]
+    crit = plane_criteria({}, pd.DataFrame({"label": [0, 1], "label_axi": [0, 1], "label_cor": [0, 1], "label_sag": [0, 1]}),
+                          torch.device("cpu"))
+    pred = {}
+    run_epoch(model, _Loader(batches), crit, None, torch.device("cpu"), predictions=pred)
+    assert pred["proba"].shape == (8, 3) and len(pred["scan_ids"]) == 8 and len(pred["y"]) == 8
+    assert np.allclose(pred["proba"].sum(axis=1), 1.0) and (pred["proba"] >= 0).all()

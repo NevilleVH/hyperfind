@@ -9,11 +9,16 @@ when absent it is taken from the scan name ``{study}_{participant}_{visit}`` as 
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 from typing import Optional, Sequence
 
 import numpy as np
 import pandas as pd
+
+from hyperfind.evaluation.metrics import point_metrics
+
+logger = logging.getLogger(__name__)
 
 PROBA_COLUMNS = ("p_good", "p_unsure", "p_poor")
 
@@ -44,6 +49,33 @@ def save_predictions(
     path.parent.mkdir(parents=True, exist_ok=True)
     df.to_csv(path, index=False)
     return path
+
+
+def softmax(logits: np.ndarray, axis: int = -1) -> np.ndarray:
+    """Numerically stable softmax (float64)."""
+    z = np.asarray(logits, float)
+    z = z - z.max(axis=axis, keepdims=True)
+    e = np.exp(z)
+    return e / e.sum(axis=axis, keepdims=True)
+
+
+def export_predictions(
+    run_dir: str | Path,
+    split: str,
+    scan_ids: Sequence[str],
+    y: np.ndarray,
+    proba: np.ndarray,
+) -> dict[str, float]:
+    """
+    Write ``<run_dir>/predictions_<split>.csv`` and return the protocol metrics of those predictions.
+
+    Every training script ends with this call for its validation and test scans, so that all models
+    produce the same files (input to ``hyperfind.evaluation.evaluate``) and the same ``protocol_metrics``
+    block in ``results.json``.  ``proba`` is (n, 3): the probability of each overall grade.
+    """
+    path = save_predictions(Path(run_dir) / f"predictions_{split}.csv", scan_ids, y, proba)
+    logger.info("%s predictions saved to %s", split, path)
+    return point_metrics(np.asarray(y, int), np.asarray(proba, float))
 
 
 def load_predictions(path: str | Path) -> pd.DataFrame:

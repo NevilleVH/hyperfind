@@ -10,7 +10,7 @@
 #   Submit:
 #     Model C (3D ResNet):  sbatch scripts/slurm_train.sh resnet3d
 #     Model B (CNN/MIL):    sbatch scripts/slurm_train.sh cnn
-#     Model A (RF):         sbatch scripts/slurm_train.sh rf
+#     Model A (RF):         sbatch scripts/slurm_rf.sh   (CPU only; no GPU requested)
 #
 #   Avoid:
 #     --partition=gpumk  (Pascal nodes, insufficient for 3D ResNet)
@@ -48,6 +48,10 @@
 
 # ── Environment ───────────────────────────────────────────────────────────────
 MODEL=${1:-resnet3d}
+if [ "${MODEL}" = "rf" ]; then
+    echo "Model A (Random Forest) is CPU-only: use  sbatch scripts/slurm_rf.sh  instead." >&2
+    exit 1
+fi
 CONFIG="configs/${MODEL}.yaml"
 SIF="hyperfind.sif"
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

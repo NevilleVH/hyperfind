@@ -7,7 +7,7 @@ python -m hyperfind.training.train_rf --config configs/rf.yaml
 
 What it does
 ------------
-1. Load BIDS dataset + QC labels
+1. Load scan paths + QC labels (SwoopDataset)
 2. Extract IQMs for every plane (axial, coronal, sagittal) of every scan
    (parallelised; cached to disk)
 3. Stratified participant-level train/val/test split
@@ -15,7 +15,8 @@ What it does
    hyperfind/models/rf_planes.py)
 5. Evaluate on val and test sets
 6. Log metrics and feature importances to TensorBoard
-7. Save model checkpoint and evaluation report
+7. Save model checkpoint, evaluation report and per-scan probabilities
+   (predictions_val.csv, predictions_test.csv; input to hyperfind.evaluation.evaluate)
 """
 
 from __future__ import annotations
@@ -37,8 +38,9 @@ from sklearn.metrics import (
 from torch.utils.tensorboard import SummaryWriter
 
 from hyperfind.data.slice_dataset import DEFAULT_SLICE_AXES
-from hyperfind.data.swoop_dataset import SwoopDataset as BIDSDataset, INT_TO_STR, N_CLASSES
+from hyperfind.data.swoop_dataset import SwoopDataset, INT_TO_STR, N_CLASSES
 from hyperfind.data.plane_labels import plane_labels
+from hyperfind.evaluation.predictions import export_predictions
 from hyperfind.features.iqm import FEATURE_NAMES, extract_iqms, is_degenerate
 from hyperfind.models.rf_planes import IGNORE, MODES, PLANES, PlaneFeatures, PlaneRF
 from hyperfind.utils.config import add_config_args, load_config
@@ -65,7 +67,7 @@ def _cache_name(scan_name: str, plane: str) -> str:
     return f"{scan_name}_iqm.npy" if plane == "axi" else f"{scan_name}_{plane}_iqm.npy"
 
 
-def _extract_plane(idx: int, dataset: BIDSDataset, plane: str, cache_dir: Path) -> np.ndarray | None:
+def _extract_plane(idx: int, dataset: SwoopDataset, plane: str, cache_dir: Path) -> np.ndarray | None:
     """
     IQM feature vector for one plane of one scan, or None if the volume is degenerate
     (blank / non-finite) and should not be used.
@@ -91,7 +93,7 @@ def _extract_plane(idx: int, dataset: BIDSDataset, plane: str, cache_dir: Path) 
     return feats
 
 
-def extract_planes(dataset: BIDSDataset, cache_dir: Path, n_jobs: int = -1) -> PlaneFeatures:
+def extract_planes(dataset: SwoopDataset, cache_dir: Path, n_jobs: int = -1) -> PlaneFeatures:
     """
     Extract IQMs for every plane of every scan.
 
@@ -184,7 +186,7 @@ def main(cfg: dict):
 
     # 1. Dataset
     logger.info("Loading dataset from %s", cfg["data"]["data_root"])
-    full_ds = BIDSDataset(
+    full_ds = SwoopDataset(
         data_root=cfg["data"]["data_root"],
         label_files=cfg["data"]["label_files"],
         qc_col=cfg["data"].get("qc_col", "QC_all_T2"),
@@ -249,6 +251,10 @@ def main(cfg: dict):
     results = {"mode": mode}
     for split, f in [("val", f_val), ("test", f_test)]:
         results[split] = evaluate(model, f, split, writer, 0)
+        # per-scan probabilities for hyperfind.evaluation.evaluate, and the protocol (Section 3.6) metrics
+        fs = f.complete() if mode == "concat" else f
+        results[split]["protocol_metrics"] = export_predictions(
+            run_dir, split, fs.names, fs.y, model.predict_proba(fs))
 
     # 6. Save
     model_path = run_dir / "rf_model.joblib"
