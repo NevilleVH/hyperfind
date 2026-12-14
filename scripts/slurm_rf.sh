@@ -40,6 +40,20 @@ SIF="hyperfind.sif"
 REPO_DIR="${SLURM_SUBMIT_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 LOG_DIR="${REPO_DIR}/logs"
 DATA_DIR="${REPO_DIR}/data"
+# Optional: keep the data and the run outputs on /scratch (the /home quota is small).  Before sbatch:
+#     export HYPERFIND_WORKDIR=/scratch/<user>/hyperfind
+# <workdir>/data (W1_LF/, W2_LF/, labels/) is then used instead of <repo>/data, and <workdir> is bound into
+# the container at the same path, so output paths under it work, e.g.
+#     --set output.run_dir=${HYPERFIND_WORKDIR}/runs/...
+# Singularity binds only $HOME, /tmp and the current directory by default, so anything on /scratch has to be
+# bound explicitly.
+if [ -n "${HYPERFIND_WORKDIR:-}" ]; then
+    if [ ! -d "${HYPERFIND_WORKDIR}" ]; then
+        echo "HYPERFIND_WORKDIR=${HYPERFIND_WORKDIR} is not a directory." >&2
+        exit 1
+    fi
+    DATA_DIR="${HYPERFIND_WORKDIR}/data"
+fi
 N_JOBS="${SLURM_CPUS_PER_TASK:-8}"
 
 mkdir -p "${LOG_DIR}"
@@ -53,6 +67,9 @@ echo " Date:      $(date)"
 echo "======================================================"
 
 BIND_ARGS="--bind ${REPO_DIR}:/workspace"
+if [ -n "${HYPERFIND_WORKDIR:-}" ]; then
+    BIND_ARGS="${BIND_ARGS} --bind ${HYPERFIND_WORKDIR}:${HYPERFIND_WORKDIR}"
+fi
 if [ -d "${DATA_DIR}" ]; then
     BIND_ARGS="${BIND_ARGS} --bind ${DATA_DIR}:/data"
 fi

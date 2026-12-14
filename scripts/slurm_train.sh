@@ -19,7 +19,8 @@
 # Override partition at submit time without editing this file:
 #   sbatch --partition=l40s scripts/slurm_train.sh resnet3d
 #
-# The first positional argument selects the model (default: resnet3d).
+# The first positional argument selects the model (default: resnet3d); any further arguments are passed to the
+# trainer, e.g.  sbatch scripts/slurm_train.sh cnn --set training.n_epochs=30
 #
 # Email notifications (begin / end / fail):
 #   Set your address once, e.g. in ~/.bashrc, and sbatch picks it up from the
@@ -59,6 +60,20 @@ SIF="hyperfind.sif"
 REPO_DIR="${SLURM_SUBMIT_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 LOG_DIR="${REPO_DIR}/logs"
 DATA_DIR="${REPO_DIR}/data"           # bind-mount alongside repo for NIfTI/cache access
+# Optional: keep the data and the run outputs on /scratch (the /home quota is small).  Before sbatch:
+#     export HYPERFIND_WORKDIR=/scratch/<user>/hyperfind
+# <workdir>/data (W1_LF/, W2_LF/, labels/) is then used instead of <repo>/data, and <workdir> is bound into
+# the container at the same path, so output paths under it work, e.g.
+#     --set output.run_dir=${HYPERFIND_WORKDIR}/runs/...
+# Singularity binds only $HOME, /tmp and the current directory by default, so anything on /scratch has to be
+# bound explicitly.
+if [ -n "${HYPERFIND_WORKDIR:-}" ]; then
+    if [ ! -d "${HYPERFIND_WORKDIR}" ]; then
+        echo "HYPERFIND_WORKDIR=${HYPERFIND_WORKDIR} is not a directory." >&2
+        exit 1
+    fi
+    DATA_DIR="${HYPERFIND_WORKDIR}/data"
+fi
 
 mkdir -p "${LOG_DIR}"
 
@@ -81,6 +96,9 @@ singularity exec --nv "${SIF}" python -c \
 # --bind mounts the repo and (if it exists) a separate data directory so that
 # NIfTI files and volume caches stored outside the repo are also reachable.
 BIND_ARGS="--bind ${REPO_DIR}:/workspace"
+if [ -n "${HYPERFIND_WORKDIR:-}" ]; then
+    BIND_ARGS="${BIND_ARGS} --bind ${HYPERFIND_WORKDIR}:${HYPERFIND_WORKDIR}"
+fi
 if [ -d "${DATA_DIR}" ]; then
     BIND_ARGS="${BIND_ARGS} --bind ${DATA_DIR}:/data"
 fi
@@ -90,7 +108,8 @@ singularity exec --nv \
     --env PYTHONPATH=/workspace \
     "${SIF}" \
     python -m "hyperfind.training.train_${MODEL}" \
-        --config "/workspace/${CONFIG}"
+        --config "/workspace/${CONFIG}" \
+        "${@:2}"
 
 echo "======================================================"
 echo " Done: $(date)"

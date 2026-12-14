@@ -186,7 +186,21 @@ sbatch scripts/slurm_rf.sh
 sbatch scripts/slurm_rf.sh --set model.mode=concat --set output.run_dir=runs/rf_concat
 ```
 
-Run `sbatch` from the repository root (the scripts take the repo location from `$SLURM_SUBMIT_DIR`, and `hyperfind.sif` is looked up there) and create `logs/` first, because Slurm opens the log files before the script starts. Its default partition (`ada`) and account (`l40sfree`) are unverified guesses; check which CPU partition you are authorised for and override with `--partition` / `--account`.
+Run `sbatch` from the repository root (the scripts take the repo location from `$SLURM_SUBMIT_DIR`, and `hyperfind.sif` is looked up there) and create `logs/` first, because Slurm opens the log files before the script starts. **Data and outputs on `/scratch`.** Where the home quota is small, put the data and run outputs on scratch and tell the scripts where with one variable. Singularity binds only `$HOME`, `/tmp` and the current directory by default, so the script binds this directory explicitly:
+
+```bash
+export HYPERFIND_WORKDIR=/scratch/$USER/hyperfind     # contains data/ (W1_LF/, W2_LF/, labels/)
+sbatch scripts/slurm_rf.sh --set output.run_dir=$HYPERFIND_WORKDIR/runs/rf \
+                           --set output.cache_dir=$HYPERFIND_WORKDIR/runs/rf/iqm_cache
+sbatch scripts/slurm_train.sh cnn --set output.run_dir=$HYPERFIND_WORKDIR/runs/cnn \
+                                  --set output.cache_dir=$HYPERFIND_WORKDIR/runs/cnn/vol_cache
+sbatch scripts/slurm_train.sh resnet3d --set output.run_dir=$HYPERFIND_WORKDIR/runs/resnet3d \
+                                       --set data.cache_dir=$HYPERFIND_WORKDIR/volume_cache
+```
+
+`$HYPERFIND_WORKDIR/data` is then used in place of `<repo>/data`, and extra arguments after the model name are passed to the trainer. Scratch is usually not backed up: copy `predictions_*.csv`, `results.json` and model files you want to keep back to `/home` after a run.
+
+Its default partition (`ada`) and account (`l40sfree`) are unverified guesses; check which CPU partition you are authorised for and override with `--partition` / `--account`.
 
 Update `--mail-user` in the script to your own address before submitting.
 
