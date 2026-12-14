@@ -186,7 +186,7 @@ sbatch scripts/slurm_rf.sh
 sbatch scripts/slurm_rf.sh --set model.mode=concat --set output.run_dir=runs/rf_concat
 ```
 
-Its default partition (`ada`) and account (`l40sfree`) are unverified guesses; check which CPU partition you are authorised for and override with `--partition` / `--account`.
+Run `sbatch` from the repository root (the scripts take the repo location from `$SLURM_SUBMIT_DIR`, and `hyperfind.sif` is looked up there) and create `logs/` first, because Slurm opens the log files before the script starts. Its default partition (`ada`) and account (`l40sfree`) are unverified guesses; check which CPU partition you are authorised for and override with `--partition` / `--account`.
 
 Update `--mail-user` in the script to your own address before submitting.
 

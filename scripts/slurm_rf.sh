@@ -35,7 +35,9 @@
 
 CONFIG="configs/rf.yaml"
 SIF="hyperfind.sif"
-REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# Slurm runs a copy of this script from its spool directory, so locate the repo from the directory
+# sbatch was run in (the repo root), not from this file's path.
+REPO_DIR="${SLURM_SUBMIT_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 LOG_DIR="${REPO_DIR}/logs"
 DATA_DIR="${REPO_DIR}/data"
 N_JOBS="${SLURM_CPUS_PER_TASK:-8}"
