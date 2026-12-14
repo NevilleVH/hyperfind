@@ -290,7 +290,6 @@ def main(cfg: dict):
         dataset_filter=cfg["data"].get("dataset_filter"),
         max_scans=cfg["data"].get("max_scans"),
         subset_seed=cfg.get("seed", 42),
-        age_range_months=cfg["data"].get("age_range_months"),
     )
     train_swoop, val_swoop, test_swoop = full_ds.split(
         val_frac=cfg["data"].get("val_frac", 0.15),

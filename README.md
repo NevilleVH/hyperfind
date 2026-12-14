@@ -44,8 +44,6 @@ HYPERFIND expects the data in the flat layout below:
 
 **Splits are made at participant level**, stratified by label, so a child's scans from different timepoints always land in the same split (no timepoint leakage between train, validation and test).
 
-**Age range.** `data.age_range_months: [3, 36]` (set in all three model configs) drops Khula scans outside the protocol's inclusion range, such as the 54-month visit. Age comes from timepoints like `36M` in the scan name; SPACE timepoints (`T1`...) carry no age, so they cannot be filtered and are kept. The log states how many scans were dropped per timepoint and how many were kept without an age. Remove the key to use every scan.
-
 ## Installation
 
 ```bash

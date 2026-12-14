@@ -13,7 +13,6 @@ data:
   # Column in the Excel files holding the overall QC label
   qc_col: QC_all_T2
   dataset_filter: [khula, space]
-  age_range_months: [3, 36]                  # protocol inclusion range; Khula scans at other ages (e.g. 54M) are dropped
 
   val_frac: 0.15
   test_frac: 0.15
