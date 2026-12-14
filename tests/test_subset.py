@@ -6,7 +6,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from hyperfind.data.swoop_dataset import SwoopDataset, select_subset
+from hyperfind.data.swoop_dataset import SwoopDataset, select_subset, timepoint_months
 
 
 def _make_df(n_good=12, n_unsure=5, n_poor=3, seed=0):
@@ -108,3 +108,47 @@ def test_constructor_max_scans_end_to_end(tmp_path):
     assert set(small.df["label"]) == {0, 1, 2}
     train, val, test = small.split(val_frac=0.2, test_frac=0.2, seed=0)
     assert len(train) + len(val) + len(test) == len(small)
+
+
+# ── age filter ────────────────────────────────────────────────────────────────
+
+def _age_dataset(tmp_path, names):
+    wave1, wave2 = tmp_path / "W1_LF", tmp_path / "W2_LF"
+    for name in names:
+        d = (wave1 if name.split("_")[2].upper().endswith("M") else wave2) / name
+        d.mkdir(parents=True)
+        for ori in ("AXI", "SAG", "COR"):
+            (d / f"{name}_T2_{ori}.nii.gz").touch()
+    xlsx = tmp_path / "labels.xlsx"
+    pd.DataFrame({"scan_name": names, "QC_all_T2": "passed"}).to_excel(xlsx, index=False)
+    return xlsx
+
+
+def test_timepoint_months():
+    assert timepoint_months("36M") == 36 and timepoint_months("3m") == 3
+    assert timepoint_months("T2") is None and timepoint_months("") is None
+
+
+def test_age_filter_drops_out_of_range_khula_scans_and_keeps_space(tmp_path, caplog):
+    names = ["1_10_3M", "1_10_36M", "1_11_54M", "1_12_24M", "2_20_T1", "2_21_T3"]
+    xlsx = _age_dataset(tmp_path, names)
+    assert len(SwoopDataset(tmp_path, [xlsx])) == 6
+    with caplog.at_level(logging.INFO):
+        ds = SwoopDataset(tmp_path, [xlsx], age_range_months=[3, 36])
+    assert sorted(ds.df["scan_name"]) == sorted(set(names) - {"1_11_54M"})     # limits are inclusive
+    assert "54M: 1" in caplog.text and "2 with no age" in caplog.text
+
+
+def test_age_filter_applies_before_the_subset_budget(tmp_path):
+    names = [f"1_{i}_{m}M" for i in range(10) for m in (6, 54)]
+    xlsx = _age_dataset(tmp_path, names)
+    ds = SwoopDataset(tmp_path, [xlsx], age_range_months=(3, 36), max_scans=10)
+    assert len(ds) <= 10 and (ds.df["timepoint"] == "6M").all()
+
+
+def test_age_filter_rejects_bad_ranges(tmp_path):
+    xlsx = _age_dataset(tmp_path, ["1_10_3M", "1_11_6M"])
+    with pytest.raises(ValueError, match="min <= max"):
+        SwoopDataset(tmp_path, [xlsx], age_range_months=(36, 3))
+    with pytest.raises(RuntimeError, match="age filter"):
+        SwoopDataset(tmp_path, [xlsx], age_range_months=(40, 50))

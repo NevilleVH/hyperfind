@@ -216,6 +216,32 @@ def _parse_scan_name(scan_name: str) -> dict:
     return result
 
 
+def timepoint_months(timepoint: str) -> Optional[int]:
+    """Age in months from a Khula timepoint ('36M' -> 36); None when it carries no age (e.g. SPACE 'T2')."""
+    m = re.match(r"^(\d+)M$", str(timepoint).strip(), re.IGNORECASE)
+    return int(m.group(1)) if m else None
+
+
+def _filter_age(df: pd.DataFrame, age_range_months: tuple[float, float]) -> pd.DataFrame:
+    """Drop scans whose age (from the timepoint) lies outside ``age_range_months``; keep those with no age."""
+    lo, hi = age_range_months
+    if lo > hi:
+        raise ValueError(f"age_range_months must be (min, max) with min <= max, got {age_range_months}")
+    age = df["timepoint"].map(timepoint_months)
+    no_age = age.isna()
+    keep = no_age | ((age >= lo) & (age <= hi))
+    out = df[keep].reset_index(drop=True)
+    if len(out) == 0:
+        raise RuntimeError(f"No scans left after the age filter {lo}-{hi} months.")
+    dropped = df.loc[~keep, "timepoint"].value_counts().sort_index()
+    logger.info(
+        "Age filter %s-%s months: kept %d of %d scans (%d with no age in the scan name kept unfiltered); dropped %s",
+        lo, hi, len(out), len(df), int(no_age.sum()),
+        ", ".join(f"{tp}: {n}" for tp, n in dropped.items()) or "none",
+    )
+    return out
+
+
 # ── main class ────────────────────────────────────────────────────────────────
 
 class SwoopDataset:
@@ -243,6 +269,11 @@ class SwoopDataset:
         quick local runs on a small subset; see ``select_subset``.
     subset_seed : int
         Seed for the subset selection (independent of the split seed).
+    age_range_months : tuple[float, float] | None
+        If given, (min, max) age in months, both inclusive; scans outside it are dropped
+        (e.g. ``(3, 36)`` for the protocol's inclusion range).  Age is read from Khula
+        timepoints such as ``36M``.  Timepoints without an age in the scan name (SPACE
+        ``T1``...) cannot be filtered and are kept; the number kept is logged.
     """
 
     def __init__(
@@ -255,6 +286,7 @@ class SwoopDataset:
         max_scans: Optional[int] = None,
         subset_seed: int = 42,
         orientation_qc_cols: Optional[dict[str, str]] = None,
+        age_range_months: Optional[tuple[float, float]] = None,
     ):
         self.data_root = Path(data_root)
         self.qc_col = qc_col
@@ -410,6 +442,9 @@ class SwoopDataset:
         counts = self.df["label"].value_counts().sort_index()
         for cls, cnt in counts.items():
             logger.info("  %s: %d", INT_TO_STR[cls], cnt)
+
+        if age_range_months is not None:
+            self.df = _filter_age(self.df, age_range_months)
 
         # Optional small subset for quick local runs (applied before splitting)
         if max_scans is not None and max_scans < len(self.df):

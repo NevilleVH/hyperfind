@@ -15,7 +15,8 @@ What it does
    hyperfind/models/rf_planes.py)
 5. Evaluate on val and test sets
 6. Log metrics and feature importances to TensorBoard
-7. Save model checkpoint and evaluation report
+7. Save model checkpoint, evaluation report and per-scan probabilities
+   (predictions_val.csv, predictions_test.csv; input to hyperfind.evaluation.evaluate)
 """
 
 from __future__ import annotations
@@ -39,6 +40,8 @@ from torch.utils.tensorboard import SummaryWriter
 from hyperfind.data.slice_dataset import DEFAULT_SLICE_AXES
 from hyperfind.data.swoop_dataset import SwoopDataset, INT_TO_STR, N_CLASSES
 from hyperfind.data.plane_labels import plane_labels
+from hyperfind.evaluation.metrics import point_metrics
+from hyperfind.evaluation.predictions import save_predictions
 from hyperfind.features.iqm import FEATURE_NAMES, extract_iqms, is_degenerate
 from hyperfind.models.rf_planes import IGNORE, MODES, PLANES, PlaneFeatures, PlaneRF
 from hyperfind.utils.config import add_config_args, load_config
@@ -151,6 +154,8 @@ def evaluate(model: PlaneRF, f: PlaneFeatures, split: str, writer: SummaryWriter
         f = f.complete()
     preds = model.predict(f)
     out = {"split": split, "overall": _scores(f.y, preds)}
+    # Metrics as defined in protocol Section 3.6: the predicted grade is the most probable one.
+    out["protocol_metrics"] = point_metrics(f.y, model.predict_proba(f))
 
     o = out["overall"]
     writer.add_scalar(f"{split}/balanced_accuracy", o["balanced_accuracy"], step)
@@ -191,6 +196,7 @@ def main(cfg: dict):
         dataset_filter=cfg["data"].get("dataset_filter"),
         max_scans=cfg["data"].get("max_scans"),
         subset_seed=cfg.get("seed", 42),
+        age_range_months=cfg["data"].get("age_range_months"),
     )
     logger.info("%s", full_ds)
 
@@ -249,6 +255,10 @@ def main(cfg: dict):
     results = {"mode": mode}
     for split, f in [("val", f_val), ("test", f_test)]:
         results[split] = evaluate(model, f, split, writer, 0)
+        # per-scan probabilities for hyperfind.evaluation.evaluate (confidence intervals, model comparison)
+        fs = f.complete() if mode == "concat" else f
+        pred_path = save_predictions(run_dir / f"predictions_{split}.csv", fs.names, fs.y, model.predict_proba(fs))
+        logger.info("%s predictions saved to %s", split, pred_path)
 
     # 6. Save
     model_path = run_dir / "rf_model.joblib"

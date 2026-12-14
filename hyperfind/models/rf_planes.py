@@ -23,6 +23,8 @@ from pathlib import Path
 import joblib
 import numpy as np
 
+from hyperfind.data.swoop_dataset import N_CLASSES
+from hyperfind.evaluation.metrics import worst_of_proba
 from hyperfind.features.iqm import FEATURE_NAMES
 from hyperfind.models.random_forest import HyperfindRF
 
@@ -157,6 +159,47 @@ class PlaneRF:
         if (planes == IGNORE).all(axis=1).any():
             raise ValueError("a scan has no usable plane")
         return planes.max(axis=1)
+
+    def _proba(self, key: str, X: np.ndarray) -> np.ndarray:
+        """(n, 3) grade probabilities from one forest; a grade absent from its training data gets probability 0."""
+        model = self.models[key]
+        raw = model.predict_proba(X)
+        out = np.zeros((len(X), N_CLASSES))
+        out[:, np.asarray(model.clf.classes_, int)] = raw
+        return out
+
+    def predict_planes_proba(self, f: PlaneFeatures) -> np.ndarray:
+        """(n, 3, 3) per-plane grade probabilities (rows of unusable planes are zeros; use ``f.valid``)."""
+        self._check_fitted()
+        if not self.has_plane_outputs:
+            raise RuntimeError("concat mode has no per-plane outputs")
+        out = np.zeros((len(f), len(PLANES), N_CLASSES))
+        for p, plane in enumerate(PLANES):
+            m = f.valid[:, p]
+            if not m.any():
+                continue
+            if self.mode == "per_plane":
+                out[m, p] = self._proba(plane, f.F[m, p, :])
+            else:
+                out[m, p] = self._proba("shared", np.hstack([f.F[m, p, :], _onehot(p, int(m.sum()))]))
+        return out
+
+    def predict_proba(self, f: PlaneFeatures) -> np.ndarray:
+        """
+        (n, 3) probability of each overall grade (Good, Unsure/Borderline, Poor).
+
+        ``concat`` reads it from its single forest.  ``per_plane`` and ``shared`` combine the planes'
+        probabilities as the worst grade of the usable planes, assuming the planes are independent
+        (see ``worst_of_proba``).  The predicted grade is the most probable one, which can differ from
+        ``predict`` (the worst of the planes' individual predictions) when a plane is uncertain.
+        """
+        self._check_fitted()
+        if self.mode == "concat":
+            if not f.valid.all():
+                raise ValueError("concat mode needs all three planes of every scan "
+                                 "(use PlaneFeatures.complete())")
+            return self._proba("concat", f.F.reshape(len(f), -1))
+        return worst_of_proba(self.predict_planes_proba(f), f.valid)
 
     # ── diagnostics ──────────────────────────────────────────────────────────
 

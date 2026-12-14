@@ -44,6 +44,8 @@ HYPERFIND expects the data in the flat layout below:
 
 **Splits are made at participant level**, stratified by label, so a child's scans from different timepoints always land in the same split (no timepoint leakage between train, validation and test).
 
+**Age range.** `data.age_range_months: [3, 36]` (set in all three model configs) drops Khula scans outside the protocol's inclusion range, such as the 54-month visit. Age comes from timepoints like `36M` in the scan name; SPACE timepoints (`T1`...) carry no age, so they cannot be filtered and are kept. The log states how many scans were dropped per timepoint and how many were kept without an age. Remove the key to use every scan.
+
 ## Installation
 
 ```bash
@@ -109,7 +111,7 @@ python3 -m hyperfind.evaluation.evaluate rf/test_predictions.csv resnet3d/test_p
 
 Per grade (Good, Unsure/Borderline, Poor, each against the other two) it reports sensitivity, specificity and AUC, plus their unweighted means (mean sensitivity is the balanced accuracy), accuracy, quadratic-weighted kappa, the share of errors between neighbouring grades and between Good and Poor, and the fraction of Poor scans predicted Good. With two or more files every pair of models is compared on the shared scans (exact McNemar test, and a paired participant-level bootstrap of the difference in macro AUC and kappa), with Holm-adjusted p-values. Strata with fewer than `--min-per-class` scans of any grade are reported without intervals. Metric definitions are in the docstring of `hyperfind/evaluation/metrics.py`; `worst_of_proba` there derives an overall-grade probability from per-plane probabilities (assuming independent planes).
 
-The training scripts do not write predictions files yet.
+`train_rf.py` writes `predictions_val.csv` and `predictions_test.csv` into its run directory, and `results.json` has a `protocol_metrics` block (the point estimates above, computed from the probabilities). For the per-plane and shared modes the overall-grade probabilities come from `worst_of_proba`, so the predicted grade is the most probable one and can differ from the "worst of the plane predictions" used in the older `overall` block. `train_cnn.py` and `train_resnet3d.py` do not write predictions files yet.
 
 ### Running locally on a small subset
 
@@ -169,8 +171,16 @@ Synthetic scans are added to the **training set only**, and only those whose *so
 mkdir -p logs
 sbatch scripts/slurm_train.sh resnet3d      # default
 sbatch scripts/slurm_train.sh cnn
-sbatch scripts/slurm_train.sh rf
 ```
+
+Model A is CPU-only and has its own script, which requests no GPU and sets the number of forest workers from `--cpus-per-task`:
+
+```bash
+sbatch scripts/slurm_rf.sh
+sbatch scripts/slurm_rf.sh --set model.mode=concat --set output.run_dir=runs/rf_concat
+```
+
+Its default partition (`ada`) and account (`l40sfree`) are unverified guesses; check which CPU partition you are authorised for and override with `--partition` / `--account`.
 
 Update `--mail-user` in the script to your own address before submitting.
 
@@ -233,7 +243,8 @@ hyperfind/
 │       ├── config.py             #   multi-file config merge, --set overrides, output subdir
 │       └── device.py             #   auto/cpu/cuda/mps device selection
 ├── scripts/
-│   ├── slurm_train.sh            #   SLURM batch script (L40S)
+│   ├── slurm_train.sh            #   SLURM batch script for Models B and C (L40S GPU)
+│   ├── slurm_rf.sh               #   SLURM batch script for Model A (CPU only)
 │   └── generate_synthetic.py     #   offline synthetic Poor scan generation
 ├── tests/                        # pytest suite
 ├── .github/workflows/tests.yml   # CI: run tests on PRs and pushes to main
