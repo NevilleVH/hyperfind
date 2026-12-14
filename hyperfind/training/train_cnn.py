@@ -44,7 +44,7 @@ from hyperfind.data.swoop_dataset import (
     IGNORE_LABEL,
     INT_TO_STR,
     N_CLASSES,
-    SwoopDataset as BIDSDataset,
+    SwoopDataset,
 )
 from hyperfind.data.synthetic import load_synthetic_rows
 from hyperfind.data.slice_dataset import SliceBagDataset, make_loader
@@ -283,7 +283,7 @@ def main(cfg: dict):
     logger.info("Using device: %s", device)
 
     # ── data ──────────────────────────────────────────────────────────────────
-    full_ds = BIDSDataset(
+    full_ds = SwoopDataset(
         data_root=cfg["data"]["data_root"],
         label_files=cfg["data"]["label_files"],
         qc_col=cfg["data"].get("qc_col", "QC_all_T2"),
@@ -291,7 +291,7 @@ def main(cfg: dict):
         max_scans=cfg["data"].get("max_scans"),
         subset_seed=cfg.get("seed", 42),
     )
-    train_bids, val_bids, test_bids = full_ds.split(
+    train_swoop, val_swoop, test_swoop = full_ds.split(
         val_frac=cfg["data"].get("val_frac", 0.15),
         test_frac=cfg["data"].get("test_frac", 0.15),
         seed=cfg.get("seed", 42),
@@ -303,30 +303,30 @@ def main(cfg: dict):
     if synth_tsv:
         import pandas as pd
         synth_df = load_synthetic_rows(
-            synth_tsv, train_participants=train_bids.df["participant_id"].unique()
+            synth_tsv, train_participants=train_swoop.df["participant_id"].unique()
         )
-        train_bids.df = pd.concat([train_bids.df, synth_df], ignore_index=True)
+        train_swoop.df = pd.concat([train_swoop.df, synth_df], ignore_index=True)
         logger.info(
             "Added %d synthetic Poor scans; total train=%d",
-            len(synth_df), len(train_bids),
+            len(synth_df), len(train_swoop),
         )
 
     cache_dir = Path(cfg["output"].get("cache_dir", run_dir / "vol_cache"))
     img_size  = cfg["model"].get("img_size", 224)
 
-    def _make_slice_ds(bids_ds, shuffle):
-        sds = SliceBagDataset(bids_ds, img_size=img_size, cache_dir=cache_dir,
+    def _make_slice_ds(swoop_ds, shuffle):
+        sds = SliceBagDataset(swoop_ds, img_size=img_size, cache_dir=cache_dir,
                               slice_axes=cfg["data"].get("slice_axes"))
         return make_loader(sds, shuffle=shuffle,
                            num_workers=cfg.get("num_workers", 4),
                            pin_memory=(device.type == "cuda"))
 
-    train_loader = _make_slice_ds(train_bids, shuffle=True)
-    val_loader   = _make_slice_ds(val_bids,   shuffle=False)
-    test_loader  = _make_slice_ds(test_bids,  shuffle=False)
+    train_loader = _make_slice_ds(train_swoop, shuffle=True)
+    val_loader   = _make_slice_ds(val_swoop,   shuffle=False)
+    test_loader  = _make_slice_ds(test_swoop,  shuffle=False)
 
     logger.info("Train=%d  Val=%d  Test=%d scans",
-                len(train_bids), len(val_bids), len(test_bids))
+                len(train_swoop), len(val_swoop), len(test_swoop))
 
     # ── model ─────────────────────────────────────────────────────────────────
     model_cfg = cfg.get("model", {})
@@ -353,7 +353,7 @@ def main(cfg: dict):
     logger.info("Trainable parameters: %s", f"{model.n_trainable_params():,}")
 
     # ── loss, optimiser, scheduler ────────────────────────────────────────────
-    class_weights = compute_class_weights(train_bids.labels, N_CLASSES, device)
+    class_weights = compute_class_weights(train_swoop.labels, N_CLASSES, device)
     criterion = HyperfindLoss.from_config(cfg, class_weights=class_weights).to(device)
 
     # Auxiliary per-orientation losses (class weights from each orientation's own
@@ -363,7 +363,7 @@ def main(cfg: dict):
         aux_weight = float(cfg.get("loss", {}).get("aux_weight", 0.5))
         aux_criteria = {}
         for ori, key in zip(ORIENTATIONS, ("axi", "cor", "sag")):
-            lab = train_bids.df[f"label_{key}"].to_numpy()
+            lab = train_swoop.df[f"label_{key}"].to_numpy()
             lab = lab[lab != IGNORE_LABEL]
             w = compute_class_weights(lab, N_CLASSES, device) if len(lab) else None
             aux_criteria[ori] = HyperfindLoss.from_config(cfg, class_weights=w).to(device)

@@ -44,7 +44,7 @@ from torch.optim.lr_scheduler import CosineAnnealingLR
 from torch.utils.tensorboard import SummaryWriter
 
 from hyperfind.data.plane_labels import PLANES, plane_labels
-from hyperfind.data.swoop_dataset import IGNORE_LABEL, SwoopDataset as BIDSDataset
+from hyperfind.data.swoop_dataset import IGNORE_LABEL, SwoopDataset
 from hyperfind.data.synthetic import load_synthetic_rows
 from hyperfind.data.volume_dataset import make_volume_loader
 from hyperfind.models.resnet3d import HyperfindResNet3D
@@ -209,7 +209,7 @@ def main(cfg: dict):
     logger.info("Device: %s", device)
 
     # ── Dataset ───────────────────────────────────────────────────────────────
-    ds = BIDSDataset(
+    ds = SwoopDataset(
         data_root=cfg["data"]["data_root"],
         label_files=cfg["data"]["label_files"],
         qc_col=cfg["data"].get("qc_col", "QC_all_T2"),
