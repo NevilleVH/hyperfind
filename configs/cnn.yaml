@@ -58,5 +58,6 @@ output:
   run_dir: runs/cnn_baseline
   cache_dir: runs/cnn_baseline/vol_cache   # normalised volumes cached here
 
-seed: 42
+seed: 42          # this run's randomness (initialisation, data order, dropout); vary to measure run-to-run noise
+split_seed: 42    # which participants go to train / val / test; keep fixed when comparing runs
 num_workers: 4                 # DataLoader workers; reduce if memory-constrained

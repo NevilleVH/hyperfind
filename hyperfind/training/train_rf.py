@@ -44,6 +44,7 @@ from hyperfind.evaluation.predictions import export_predictions
 from hyperfind.features.iqm import FEATURE_NAMES, extract_iqms, is_degenerate
 from hyperfind.models.rf_planes import IGNORE, MODES, PLANES, PlaneFeatures, PlaneRF
 from hyperfind.utils.config import add_config_args, load_config
+from hyperfind.utils.seeding import get_seed, get_split_seed, set_seed
 
 logging.basicConfig(
     level=logging.INFO,
@@ -180,6 +181,9 @@ def evaluate(model: PlaneRF, f: PlaneFeatures, split: str, writer: SummaryWriter
 # ── main ─────────────────────────────────────────────────────────────────────
 
 def main(cfg: dict):
+    seed = get_seed(cfg)
+    set_seed(seed)
+    split_seed = get_split_seed(cfg)
     run_dir = Path(cfg["output"]["run_dir"])
     run_dir.mkdir(parents=True, exist_ok=True)
     writer = SummaryWriter(log_dir=str(run_dir / "tb"))
@@ -192,14 +196,14 @@ def main(cfg: dict):
         qc_col=cfg["data"].get("qc_col", "QC_all_T2"),
         dataset_filter=cfg["data"].get("dataset_filter"),
         max_scans=cfg["data"].get("max_scans"),
-        subset_seed=cfg.get("seed", 42),
+        subset_seed=split_seed,
     )
     logger.info("%s", full_ds)
 
     train_ds, val_ds, test_ds = full_ds.split(
         val_frac=cfg["data"].get("val_frac", 0.15),
         test_frac=cfg["data"].get("test_frac", 0.15),
-        seed=cfg.get("seed", 42),
+        seed=split_seed,
     )
     logger.info(
         "Split: train=%d  val=%d  test=%d",
@@ -227,7 +231,7 @@ def main(cfg: dict):
         max_depth=model_cfg.get("max_depth", None),
         min_samples_leaf=model_cfg.get("min_samples_leaf", 2),
         class_weight=model_cfg.get("class_weight", "balanced"),
-        random_state=cfg.get("seed", 42),
+        random_state=seed,
         n_jobs=n_jobs,
     )
     t0 = time.time()

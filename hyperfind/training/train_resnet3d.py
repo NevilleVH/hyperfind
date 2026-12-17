@@ -32,7 +32,6 @@ from __future__ import annotations
 import argparse
 import json
 import logging
-import random
 from pathlib import Path
 
 import numpy as np
@@ -54,6 +53,7 @@ from hyperfind.models.resnet3d import HyperfindResNet3D
 from hyperfind.training.losses import HyperfindLoss
 from hyperfind.utils.config import add_config_args, load_config
 from hyperfind.utils.device import resolve_device
+from hyperfind.utils.seeding import get_seed, get_split_seed, set_seed
 
 logging.basicConfig(
     level=logging.INFO,
@@ -64,14 +64,6 @@ logger = logging.getLogger(__name__)
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
-
-def set_seed(seed: int):
-    random.seed(seed)
-    np.random.seed(seed)
-    torch.manual_seed(seed)
-    if torch.cuda.is_available():
-        torch.cuda.manual_seed_all(seed)
-
 
 def compute_class_weights(labels: np.ndarray, num_classes: int = 3) -> torch.Tensor:
     """Inverse-frequency class weights (labels equal to IGNORE_LABEL are not counted)."""
@@ -215,8 +207,8 @@ def run_epoch(
 # ── Main ──────────────────────────────────────────────────────────────────────
 
 def main(cfg: dict):
-    seed = cfg.get("seed", 42)
-    set_seed(seed)
+    set_seed(get_seed(cfg))
+    split_seed = get_split_seed(cfg)
 
     out_dir = Path(cfg["output"]["run_dir"])
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -232,12 +224,12 @@ def main(cfg: dict):
         qc_col=cfg["data"].get("qc_col", "QC_all_T2"),
         dataset_filter=cfg["data"].get("dataset_filter"),
         max_scans=cfg["data"].get("max_scans"),
-        subset_seed=cfg.get("seed", 42),
+        subset_seed=split_seed,
     )
     train_ds, val_ds, test_ds = ds.split(
         val_frac=cfg["data"].get("val_frac", 0.15),
         test_frac=cfg["data"].get("test_frac", 0.15),
-        seed=seed,
+        seed=split_seed,
     )
     # VolumeDataset works on DataFrames, not SwoopDataset views
     train_df, val_df, test_df = train_ds.df, val_ds.df, test_ds.df
