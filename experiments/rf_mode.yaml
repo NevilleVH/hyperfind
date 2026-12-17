@@ -1,0 +1,25 @@
+# Model A (random forest): how the three orientations are used.  One factor at a time from the baseline.
+#   python -m hyperfind.grid launch experiments/rf_mode.yaml --runs-root /scratch/<user>/runs -- --account=biomed --partition=ada
+name: rf_mode
+model: rf
+description: Random forest, orientation handling (per_plane vs shared vs concat).
+
+# Chosen before any run: macro AUC over the three grades on the validation split.  It uses every scan, so it
+# is steadier than the Poor-only numbers (33 Poor scans in val).  Never rank on a test metric.
+selection_metric: val.protocol_metrics.macro_auc
+report_metrics:
+  - val.protocol_metrics.auc_poor
+  - val.protocol_metrics.sensitivity_poor
+  - val.protocol_metrics.specificity_poor
+  - val.protocol_metrics.quadratic_kappa
+
+# Seed of each run.  `split_seed` stays at its config value so every run sees the same val and test scans.
+# To measure seed noise first:  --variants baseline --seeds 1 2 3 4 5
+seeds: [42]
+
+variants:
+  baseline: {}                  # per_plane, the config default
+  shared:
+    model.mode: shared
+  concat:
+    model.mode: concat

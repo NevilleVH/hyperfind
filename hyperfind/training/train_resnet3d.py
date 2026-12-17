@@ -51,7 +51,7 @@ from hyperfind.data.synthetic import load_synthetic_rows
 from hyperfind.data.volume_dataset import make_volume_loader
 from hyperfind.models.resnet3d import HyperfindResNet3D
 from hyperfind.training.losses import HyperfindLoss
-from hyperfind.utils.config import add_config_args, load_config
+from hyperfind.utils.config import add_config_args, load_config, save_resolved_config
 from hyperfind.utils.device import resolve_device
 from hyperfind.utils.seeding import get_seed, get_split_seed, set_seed
 
@@ -212,6 +212,7 @@ def main(cfg: dict):
 
     out_dir = Path(cfg["output"]["run_dir"])
     out_dir.mkdir(parents=True, exist_ok=True)
+    save_resolved_config(cfg, out_dir)
     writer  = SummaryWriter(log_dir=str(out_dir / "tb"))
 
     device = resolve_device(cfg.get("device", "auto"))

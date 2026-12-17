@@ -43,7 +43,7 @@ from hyperfind.data.plane_labels import plane_labels
 from hyperfind.evaluation.predictions import export_predictions
 from hyperfind.features.iqm import FEATURE_NAMES, extract_iqms, is_degenerate
 from hyperfind.models.rf_planes import IGNORE, MODES, PLANES, PlaneFeatures, PlaneRF
-from hyperfind.utils.config import add_config_args, load_config
+from hyperfind.utils.config import add_config_args, load_config, save_resolved_config
 from hyperfind.utils.seeding import get_seed, get_split_seed, set_seed
 
 logging.basicConfig(
@@ -186,6 +186,7 @@ def main(cfg: dict):
     split_seed = get_split_seed(cfg)
     run_dir = Path(cfg["output"]["run_dir"])
     run_dir.mkdir(parents=True, exist_ok=True)
+    save_resolved_config(cfg, run_dir)
     writer = SummaryWriter(log_dir=str(run_dir / "tb"))
 
     # 1. Dataset

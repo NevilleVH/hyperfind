@@ -119,6 +119,26 @@ All three training scripts finish by calling `export_predictions` (in `hyperfind
 
 `worst_of_proba` assumes the planes are independent, which is an approximation. Models B and C evaluate the best-validation checkpoint, so their `val` predictions are from that checkpoint, not the last epoch. For A and C the older `overall` block in `results.json` uses "the worst of the plane predictions", which can differ slightly from `protocol_metrics`; for B the fused head's prediction is the same in both.
 
+### Experiment grids
+
+A grid (which settings to try, which metric to rank them on, which seeds) lives in a spec under `experiments/`, so it is recorded in the source tree. Commit the spec before the runs start: the git history then dates the plan. `experiments/rf_mode.yaml`, `cnn_grid.yaml` and `resnet3d_grid.yaml` change one factor at a time from a `baseline` variant, each variant being a set of `--set` overrides of the model's config. The launcher sets only `seed` and `output.run_dir`; `split_seed` and the cache directories come from the config, so every run is scored on the same val and test scans.
+
+```bash
+# generate the Slurm commands (needs only Python + PyYAML, so it can run on a laptop); extra sbatch arguments go after --
+python -m hyperfind.grid launch experiments/cnn_grid.yaml --runs-root /scratch/<user>/runs > submit_cnn.sh
+python -m hyperfind.grid launch experiments/rf_mode.yaml  --runs-root /scratch/<user>/runs -- --account=biomed --partition=ada > submit_rf.sh
+
+# on the cluster, from the repository root
+bash submit_cnn.sh
+
+# rank the variants on the spec's validation metric
+python -m hyperfind.grid collect experiments/cnn_grid.yaml --runs-root /scratch/<user>/runs
+```
+
+`--runs-root` defaults to `$HYPERFIND_WORKDIR/runs`. Runs go to `<runs-root>/<spec name>/<variant>_s<seed>`. The generated script saves a copy of itself, the spec file (`spec_<checksum>.yaml`, written from text embedded in the script, so the cluster needs no copy of it) and a `manifest.tsv` (run, job id, spec checksum, commit) next to the runs, and asks Slurm to mail on failure only. Every training run also writes the config it actually used (files merged, `--set` overrides applied, seeds included) to `config_resolved.yaml` in its run directory. `--skip-existing` leaves out runs that already have a `results.json`; `--variants` and `--seeds` narrow a grid, for example `--variants baseline --seeds 1 2 3 4 5` to measure the seed noise a difference has to beat.
+
+`collect` shows validation metrics only, as mean and standard deviation over seeds, ranked on `selection_metric`, with each variant's difference from the baseline and a note when it is inside the baseline's seed noise. `--include-test` adds the test metrics; use it only for the final configs, never to choose one. A spec cannot override `seed`, `split_seed` or `output.run_dir`, cannot name a key that is not in the base config, and cannot rank on a test metric.
+
 ### Running locally on a small subset
 
 For development or a quick check on a laptop, layer `configs/local.example.yaml` on top of any model config:
@@ -235,7 +255,9 @@ hyperfind/
 │   ├── resnet3d.yaml             #   Model C
 │   ├── local.example.yaml        #   overlay for quick runs on a small subset
 │   └── synthetic.yaml            #   synthetic Poor scan generation
+├── experiments/                  # grid specs: variants x seeds, ranking metric (see Experiment grids)
 ├── hyperfind/                    # importable package
+│   ├── grid.py                   #   launch / collect experiment grids
 │   ├── data/
 │   │   ├── swoop_dataset.py      #   scan discovery, label join, participant-level splits
 │   │   ├── slice_dataset.py      #   slice bags (3 orientations) for Model B
@@ -261,7 +283,8 @@ hyperfind/
 │   │   └── evaluate.py           #   command line: evaluate and compare models from predictions files
 │   └── utils/
 │       ├── config.py             #   multi-file config merge, --set overrides, output subdir
-│       └── device.py             #   auto/cpu/cuda/mps device selection
+│       ├── device.py             #   auto/cpu/cuda/mps device selection
+│       └── seeding.py            #   seed (one run) vs split_seed (train/val/test split)
 ├── scripts/
 │   ├── slurm_train.sh            #   SLURM batch script for Models B and C (L40S GPU)
 │   ├── slurm_rf.sh               #   SLURM batch script for Model A (CPU only)
