@@ -28,6 +28,12 @@ variants:
     model.freeze_backbone: true
   lr_low:
     training.lr: 1.0e-4
+  # Early stopping rule: the default stops on val balanced accuracy, a noisy score
+  stop_macro_auc:
+    training.early_stop_metric: macro_auc
+  stop_macro_auc_delta:         # and a new best has to beat the old one by 0.005
+    training.early_stop_metric: macro_auc
+    training.min_delta: 0.005
   # Loss ablations: which terms of Focal(class weights) + EMD matter?
   loss_focal_only:
     loss.use_emd: false

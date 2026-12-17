@@ -94,7 +94,7 @@ tensorboard --logdir runs/
 Notes:
 
 - Mixed precision (AMP) is on by default on CUDA; set `training.amp: false` in the config to debug NaN losses.
-- Models are selected by validation balanced accuracy, with early stopping.
+- Models are selected by validation balanced accuracy, with early stopping. Models B and C stop when the val score has not set a new best for `training.patience` epochs, and the best checkpoint is the one used for the predictions. `training.early_stop_metric` chooses the score (`balanced_accuracy`, the default; `macro_auc`, `auc_poor`, `quadratic_kappa`, `macro_sensitivity` or `loss`) and `training.min_delta` how much a new best must beat the old by; `results.json` records the rule, the best epoch and the number of epochs run under `early_stopping`.
 - IQMs (Model A) and normalised volumes (Model B) are cached under `cache_dir`, so only the first run pays the extraction cost. Blank or non-finite scans are excluded from Model A and logged; a blank plane is masked rather than dropping the scan (except in `concat` mode).
 - Model A computes IQMs on each native plane with the thin axis last. `per_plane` trains one forest per plane on `quality_{AXI,COR,SAG}_T2` and takes the worst plane as the overall prediction (matching how `QC_all_T2` is defined); `shared` trains one forest on stacked planes with a plane indicator; `concat` trains on the 60 concatenated features against the overall label. Set with `model.mode` in `configs/rf.yaml`.
 
@@ -158,7 +158,7 @@ python -m hyperfind.training.train_resnet3d --config configs/resnet3d.yaml confi
 - `device` is `auto` (CUDA if available, otherwise CPU), `cpu`, `cuda` or `mps`. Apple's MPS backend is opt-in only because some 3D operations are unreliable there.
 - `loss.main_weight: 0` removes Model B's fusion head so the overall prediction is the worst of the three per-orientation predictions (needs `model.aux_heads: true`); `loss.aux_weight` sets the weight of the per-orientation loss.
 - Model B backpropagates through every slice of a scan at once, so memory use is dominated by `model.img_size`; the local overlay uses 112 px instead of 224. Model C runs three volumes per scan, so `model.batch_size` counts scans (default 2); it can be shrunk with `--set model.target_shape=[64,64,16] --set model.batch_size=1`.
-- Model C puts each plane's thin axis last before resizing and weights its loss by each plane's own class frequencies, so the class balance is the same in every plane. A blank plane is skipped and its label ignored. Overall validation balanced accuracy (worst of the planes) drives early stopping, and per-plane balanced accuracy is logged. `film` is a planned `plane_embedding` option and is not implemented yet.
+- Model C puts each plane's thin axis last before resizing and weights its loss by each plane's own class frequencies, so the class balance is the same in every plane. A blank plane is skipped and its label ignored. Overall validation balanced accuracy (worst of the planes) drives early stopping unless `training.early_stop_metric` says otherwise, and per-plane balanced accuracy is logged. `film` is a planned `plane_embedding` option and is not implemented yet.
 
 ### Pretrained weights
 
