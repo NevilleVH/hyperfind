@@ -172,6 +172,38 @@ def test_script_refuses_to_run_outside_the_repo_and_skips_finished_runs(tmp_path
     assert manifest[0].split("\t") == ["run", "job_id", "spec_sha256", "commit"]
     assert [m.split("\t")[:2] for m in manifest[1:]] == [["low_s1", "4242"]]
     assert list((runs_root / "g").glob("submit_*.sh"))      # the submission is kept with the runs
+    # the spec itself is written beside the runs, byte for byte (shell characters are not expanded)
+    copy = runs_root / "g" / f"spec_{spec.sha256[:8]}.yaml"
+    assert copy.read_bytes() == spec.path.read_bytes()
+    assert grid.load_spec(copy, REPO).sha256 == spec.sha256
+
+
+def test_spec_with_shell_characters_and_no_final_newline_is_copied_exactly(tmp_path):
+    f = _spec_file(tmp_path, description="costs $5 and `date` and $(whoami) \\ 'quoted'")
+    f.write_text(f.read_text().rstrip("\n"))
+    spec = grid.load_spec(f, REPO)
+    text = grid.render_script(spec, grid.expand(spec, seeds=[1], variants=["baseline"]), tmp_path / "runs")
+    script = tmp_path / "submit.sh"
+    script.write_text(text)
+    fake = tmp_path / "repo"
+    (fake / "scripts").mkdir(parents=True)
+    (fake / "scripts" / "slurm_train.sh").write_text("")
+    (fake / "bin").mkdir()
+    stub = fake / "bin" / "sbatch"
+    stub.write_text("#!/bin/bash\necho 1\n")
+    stub.chmod(0o755)
+    out = subprocess.run(["bash", str(script)], cwd=fake, capture_output=True, text=True,
+                         env={"PATH": f"{fake / 'bin'}:/usr/bin:/bin"})
+    assert out.returncode == 0, out.stderr
+    copy = next((tmp_path / "runs" / "g").glob("spec_*.yaml"))
+    assert yaml.safe_load(copy.read_text()) == yaml.safe_load(f.read_text())
+    assert "$(whoami)" in copy.read_text()
+
+
+def test_spec_containing_the_heredoc_terminator_is_refused(tmp_path):
+    spec = _load(tmp_path, description="HYPERFIND_SPEC_END")
+    with pytest.raises(SpecError, match="HYPERFIND_SPEC_END"):
+        grid.render_script(spec, grid.expand(spec), tmp_path)
 
 
 def test_command_line_prints_the_script(tmp_path, capsys):

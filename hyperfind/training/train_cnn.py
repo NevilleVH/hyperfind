@@ -52,7 +52,7 @@ from hyperfind.evaluation.predictions import export_predictions, softmax
 from hyperfind.data.slice_dataset import SliceBagDataset, make_loader
 from hyperfind.models.siamese_cnn import SiameseMILCNN
 from hyperfind.training.losses import HyperfindLoss
-from hyperfind.utils.config import add_config_args, load_config
+from hyperfind.utils.config import add_config_args, load_config, save_resolved_config
 from hyperfind.utils.device import resolve_device
 from hyperfind.utils.seeding import get_seed, get_split_seed, set_seed
 
@@ -305,6 +305,7 @@ def main(cfg: dict):
     split_seed = get_split_seed(cfg)
     run_dir = Path(cfg["output"]["run_dir"])
     run_dir.mkdir(parents=True, exist_ok=True)
+    save_resolved_config(cfg, run_dir)
     writer = SummaryWriter(log_dir=str(run_dir / "tb"))
 
     device = resolve_device(cfg.get("device", "auto"))

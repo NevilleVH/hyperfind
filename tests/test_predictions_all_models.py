@@ -90,6 +90,20 @@ def test_all_three_models_write_predictions_on_the_same_test_scans(tmp_path):
         assert rf[split] == r3[split] == cnn[split]      # models can be compared scan by scan
 
 
+def test_every_run_records_the_config_it_used(tmp_path):
+    import yaml
+    root, xl = _dataset(tmp_path)
+    _run_rf(tmp_path, root, xl, name="rf_cfg", seed=5, split_seed=9)
+    _run_resnet3d(tmp_path, root, xl)
+    _run_cnn(tmp_path, root, xl, name="cnn_cfg", seed=6, split_seed=9)
+    rf = yaml.safe_load((tmp_path / "rf_cfg" / "config_resolved.yaml").read_text())
+    cnn = yaml.safe_load((tmp_path / "cnn_cfg" / "config_resolved.yaml").read_text())
+    r3 = yaml.safe_load((tmp_path / "resnet3d" / "config_resolved.yaml").read_text())
+    assert (rf["seed"], rf["split_seed"], rf["model"]["mode"]) == (5, 9, "per_plane")
+    assert (cnn["seed"], cnn["split_seed"]) == (6, 9)
+    assert r3["training"]["n_epochs"] == 2
+
+
 def test_cnn_without_fusion_head_uses_the_worst_of_the_orientation_heads(tmp_path):
     root, xl = _dataset(tmp_path)
     _run_cnn(tmp_path, root, xl, main_weight=0.0, name="cnn_nofusion")

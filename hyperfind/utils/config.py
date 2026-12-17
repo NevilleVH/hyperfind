@@ -115,3 +115,18 @@ def add_config_args(parser: argparse.ArgumentParser) -> None:
         "--set", action="append", default=[], dest="overrides", metavar="KEY=VALUE",
         help="override a config value, e.g. --set data.max_scans=40 (repeatable)",
     )
+
+
+def save_resolved_config(cfg: dict, run_dir, name: str = "config_resolved.yaml") -> Path | None:
+    """Write the config a run actually used (after merging files and ``--set`` overrides) into its directory.
+
+    This is what reproduces a run: the seeds, every overridden value and the data paths.  A config that cannot
+    be written (not plain YAML types) is logged and skipped, so it never stops a long run.
+    """
+    path = Path(run_dir) / name
+    try:
+        path.write_text(yaml.safe_dump(cfg, sort_keys=False, default_flow_style=False))
+    except (yaml.YAMLError, OSError) as e:
+        logger.warning("Could not save the resolved config to %s: %s", path, e)
+        return None
+    return path

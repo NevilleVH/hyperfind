@@ -82,6 +82,7 @@ class Spec:
     config: str = ""
     path: Path = field(default=Path("."), compare=False)
     sha256: str = field(default="", compare=False)
+    text: str = field(default="", compare=False)
 
 
 # ── reading and checking a spec ────────────────────────────────────────────────
@@ -164,7 +165,7 @@ def load_spec(path, repo_root=".") -> Spec:
     return Spec(name=name, model=model, selection_metric=raw["selection_metric"], seeds=tuple(seeds),
                 variants=variants, report_metrics=tuple(raw.get("report_metrics") or ()),
                 description=str(raw.get("description") or ""), config=config, path=path,
-                sha256=hashlib.sha256(raw_bytes).hexdigest())
+                sha256=hashlib.sha256(raw_bytes).hexdigest(), text=raw_bytes.decode("utf-8"))
 
 
 def expand(spec: Spec, seeds: Sequence[int] | None = None, variants: Sequence[str] | None = None) -> list:
@@ -219,6 +220,18 @@ def provenance(repo_root=".") -> str:
     return commit + (" (uncommitted changes)" if dirty else "")
 
 
+_HEREDOC_END = "HYPERFIND_SPEC_END"
+
+
+def _spec_copy(spec: Spec, exp_dir) -> list:
+    """Shell lines that write the spec itself next to the runs, so the script needs no copy of the repo."""
+    if _HEREDOC_END in spec.text:
+        raise SpecError(f"{spec.path} contains the line {_HEREDOC_END!r}")
+    dest = shlex.quote(str(Path(exp_dir) / f"spec_{spec.sha256[:8]}.yaml"))
+    body = spec.text if spec.text.endswith("\n") else spec.text + "\n"
+    return [f"[ -f {dest} ] || cat > {dest} <<'{_HEREDOC_END}'", body + _HEREDOC_END]
+
+
 def render_script(spec: Spec, runs: Sequence[Run], runs_root, sbatch_args: Sequence[str] = (),
                   skip_existing: bool = False, commit: str = "unknown") -> str:
     q = shlex.quote
@@ -235,6 +248,7 @@ def render_script(spec: Spec, runs: Sequence[Run], runs_root, sbatch_args: Seque
         f'[ -f {q(slurm_script)} ] || {{ echo "Run this from the repository root." >&2; exit 1; }}',
         f"mkdir -p logs {q(str(exp_dir))}",
         f'cp -- "$0" {q(str(exp_dir))}/"submit_$(date +%Y%m%d_%H%M%S).sh"   # keep a copy with the runs',
+        *_spec_copy(spec, exp_dir),
         f"MANIFEST={q(str(exp_dir / 'manifest.tsv'))}",
         "[ -f \"$MANIFEST\" ] || printf 'run\\tjob_id\\tspec_sha256\\tcommit\\n' > \"$MANIFEST\"",
         "",

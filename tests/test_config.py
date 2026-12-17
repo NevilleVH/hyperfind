@@ -13,6 +13,7 @@ from hyperfind.utils.config import (
     apply_overrides,
     deep_merge,
     load_config,
+    save_resolved_config,
 )
 from hyperfind.utils.device import resolve_device
 
@@ -151,3 +152,20 @@ def test_explicit_mps_unavailable_raises(monkeypatch):
     monkeypatch.setattr(torch.backends.mps, "is_available", lambda: False)
     with pytest.raises(RuntimeError, match="MPS"):
         resolve_device("mps")
+
+
+# ── recording the config a run used ───────────────────────────────────────────
+
+def test_save_resolved_config_writes_what_the_run_used(tmp_path):
+    cfg = {"seed": 3, "split_seed": 42, "data": {"label_files": ["a.xlsx", "b.xlsx"]},
+           "loss": {"use_emd": False, "focal_gamma": 0}, "model": {"max_depth": None}}
+    path = save_resolved_config(cfg, tmp_path)
+    assert path == tmp_path / "config_resolved.yaml"
+    assert yaml.safe_load(path.read_text()) == cfg
+
+
+def test_save_resolved_config_never_stops_a_run(tmp_path, caplog):
+    with caplog.at_level(logging.WARNING):
+        assert save_resolved_config({"x": object()}, tmp_path) is None
+        assert save_resolved_config({"x": 1}, tmp_path / "missing_dir") is None
+    assert caplog.text.count("Could not save the resolved config") == 2
