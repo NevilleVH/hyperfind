@@ -60,22 +60,22 @@ def _run_rf(tmp_path, root, xl, name="rf", **seeds):
     return _check(tmp_path / name)
 
 
-def _run_resnet3d(tmp_path, root, xl):
+def _run_resnet3d(tmp_path, root, xl, **training):
     from hyperfind.training.train_resnet3d import main
     main({"data": {**_data(root, xl), "cache_dir": str(tmp_path / "r3_cache"), "num_workers": 0},
           "model": {"target_shape": [16, 16, 4], "batch_size": 2, "base_channels": 8},
-          "loss": {}, "pretrain": {}, "training": {"n_epochs": 2, "patience": 5, "amp": False},
+          "loss": {}, "pretrain": {}, "training": {"n_epochs": 2, "patience": 5, "amp": False, **training},
           "output": {"run_dir": str(tmp_path / "resnet3d")}, "seed": 0})
     return _check(tmp_path / "resnet3d")
 
 
-def _run_cnn(tmp_path, root, xl, main_weight=1.0, name="cnn", **seeds):
+def _run_cnn(tmp_path, root, xl, main_weight=1.0, name="cnn", training=None, **seeds):
     from hyperfind.training.train_cnn import main
     main({"data": _data(root, xl),
           "model": {"img_size": 32, "pretrained": False, "embed_dim": 16, "attention_hidden": 8,
                     "aux_heads": True},
           "loss": {"use_emd": False, "use_focal": True, "main_weight": main_weight, "aux_weight": 0.5},
-          "training": {"n_epochs": 1, "patience": 2, "amp": False},
+          "training": {"n_epochs": 1, "patience": 2, "amp": False, **(training or {})},
           "output": {"run_dir": str(tmp_path / name), "cache_dir": str(tmp_path / f"{name}_cache")},
           "device": "cpu", "seed": 0, "num_workers": 0, **seeds})
     return _check(tmp_path / name)
@@ -133,3 +133,30 @@ def test_split_seed_changes_the_split(tmp_path):
     root, xl = _dataset(tmp_path, n=40)
     splits = [_run_rf(tmp_path, root, xl, name=f"rf_{k}", seed=0, split_seed=k) for k in range(4)]
     assert len({frozenset(sp["test"]) for sp in splits}) > 1
+
+
+def test_both_trainers_can_stop_on_a_protocol_metric_and_record_it(tmp_path):
+    root, xl = _dataset(tmp_path)
+    _run_cnn(tmp_path, root, xl, name="cnn_auc",
+             training={"n_epochs": 2, "early_stop_metric": "macro_auc", "min_delta": 0.001})
+    _run_resnet3d(tmp_path, root, xl, early_stop_metric="macro_auc", min_delta=0.001)
+    for run in ("cnn_auc", "resnet3d"):
+        res = json.loads((tmp_path / run / "results.json").read_text())
+        es = res["early_stopping"]
+        assert (es["metric"], es["min_delta"], es["epochs_run"]) == ("macro_auc", 0.001, 2)
+        assert es["best_epoch"] in (1, 2)
+        assert (tmp_path / run / "best_model.pt").is_file()
+
+
+def test_the_default_stopping_metric_is_balanced_accuracy(tmp_path):
+    root, xl = _dataset(tmp_path)
+    _run_resnet3d(tmp_path, root, xl)
+    res = json.loads((tmp_path / "resnet3d" / "results.json").read_text())
+    assert res["early_stopping"]["metric"] == "balanced_accuracy"
+    assert res["early_stopping"]["best_score"] == pytest.approx(res["best_val_balanced_accuracy"])
+
+
+def test_an_unknown_stopping_metric_fails_before_training(tmp_path):
+    root, xl = _dataset(tmp_path)
+    with pytest.raises(ValueError, match="early_stop_metric"):
+        _run_cnn(tmp_path, root, xl, name="cnn_bad", training={"early_stop_metric": "accuracy"})

@@ -50,7 +50,9 @@ training:
   n_epochs: 50
   lr: 1.0e-4
   weight_decay: 1.0e-4
-  patience: 10                 # early stopping on val balanced accuracy
+  patience: 10                 # stop after this many epochs without a new best val score
+  early_stop_metric: balanced_accuracy   # or macro_auc, auc_poor, quadratic_kappa, macro_sensitivity, loss
+  min_delta: 0.0               # a new best must beat the old by more than this
   grad_clip: 1.0
   amp: true                    # automatic mixed precision; set false to debug NaN losses
 

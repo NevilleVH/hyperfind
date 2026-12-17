@@ -48,10 +48,12 @@ from hyperfind.data.swoop_dataset import (
 )
 from hyperfind.data.synthetic import load_synthetic_rows
 from hyperfind.evaluation.metrics import worst_of_proba
+from hyperfind.evaluation.metrics import point_metrics
 from hyperfind.evaluation.predictions import export_predictions, softmax
 from hyperfind.data.slice_dataset import SliceBagDataset, make_loader
 from hyperfind.models.siamese_cnn import SiameseMILCNN
 from hyperfind.training.losses import HyperfindLoss
+from hyperfind.training.early_stopping import from_config as early_stopper_from_config
 from hyperfind.utils.config import add_config_args, load_config, save_resolved_config
 from hyperfind.utils.device import resolve_device
 from hyperfind.utils.seeding import get_seed, get_split_seed, set_seed
@@ -254,8 +256,8 @@ def evaluate(
 ) -> dict:
     """
     Evaluate on ``loader``.  ``writer=None`` skips TensorBoard logging.  With ``run_dir`` the
-    per-scan probabilities are written to ``predictions_<split>.csv`` and the protocol metrics
-    (computed from them) are returned under ``protocol_metrics``.
+    per-scan probabilities are written to ``predictions_<split>.csv``.  The protocol metrics (computed
+    from those probabilities) are always returned under ``protocol_metrics``.
     """
     res = run_epoch(model, loader, criterion, None, device,
                     aux_criteria=aux_criteria, aux_weight=aux_weight,
@@ -292,9 +294,9 @@ def evaluate(
     out = {"loss": loss, "balanced_accuracy": bacc, "quadratic_kappa": kappa,
            "classification_report": report, "aux_loss": res["aux_loss"],
            "orientation": ori}
-    if run_dir is not None:
-        out["protocol_metrics"] = export_predictions(
-            run_dir, split, res["scan_ids"], labels, res["proba"])
+    out["protocol_metrics"] = (
+        export_predictions(run_dir, split, res["scan_ids"], labels, res["proba"]) if run_dir is not None
+        else point_metrics(labels, res["proba"]))
     return out
 
 
@@ -414,9 +416,8 @@ def main(cfg: dict):
     scheduler = CosineAnnealingLR(optimiser, T_max=n_epochs, eta_min=1e-6)
 
     # ── training loop ─────────────────────────────────────────────────────────
-    patience     = train_cfg.get("patience", 10)
-    best_bacc    = -1.0
-    patience_ctr = 0
+    stopper      = early_stopper_from_config(train_cfg)
+    best_bacc    = float("nan")      # val balanced accuracy at the selected checkpoint
     best_ckpt    = run_dir / "best_model.pt"
 
     for epoch in range(1, n_epochs + 1):
@@ -443,10 +444,12 @@ def main(cfg: dict):
                                 aux_criteria=aux_criteria, aux_weight=aux_weight,
                                 main_weight=main_weight)
 
-        # Early stopping on validation balanced accuracy
-        if val_metrics["balanced_accuracy"] > best_bacc:
+        # Early stopping on the validation score training.early_stop_metric (default balanced accuracy)
+        scores = {"balanced_accuracy": val_metrics["balanced_accuracy"],
+                  "quadratic_kappa": val_metrics["quadratic_kappa"], "loss": val_metrics["loss"],
+                  **val_metrics["protocol_metrics"]}
+        if stopper.update(stopper.score(scores), epoch):
             best_bacc = val_metrics["balanced_accuracy"]
-            patience_ctr = 0
             torch.save({
                 "epoch": epoch,
                 "model_state": model.state_dict(),
@@ -454,12 +457,11 @@ def main(cfg: dict):
                 "val_bacc": best_bacc,
                 "cfg": cfg,
             }, best_ckpt)
-            logger.info("  ✓ New best val bacc=%.4f — checkpoint saved.", best_bacc)
-        else:
-            patience_ctr += 1
-            if patience_ctr >= patience:
-                logger.info("Early stopping at epoch %d (patience=%d).", epoch, patience)
-                break
+            logger.info("  ✓ New best val %s=%.4f — checkpoint saved.", stopper.metric, stopper.best)
+        elif stopper.should_stop:
+            logger.info("Early stopping at epoch %d (no improvement in val %s for %d epochs).",
+                        epoch, stopper.metric, stopper.patience)
+            break
 
     # ── final evaluation on test set ──────────────────────────────────────────
     logger.info("Loading best checkpoint for test evaluation...")
@@ -477,6 +479,7 @@ def main(cfg: dict):
     results = {
         "best_val_balanced_accuracy": best_bacc,
         "best_epoch": int(ckpt["epoch"]),
+        "early_stopping": stopper.summary(),
         "val": val_metrics,
         "test": test_metrics,
     }

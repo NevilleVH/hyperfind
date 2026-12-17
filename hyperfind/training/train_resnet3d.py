@@ -45,12 +45,14 @@ from torch.utils.tensorboard import SummaryWriter
 
 from hyperfind.data.plane_labels import PLANES, plane_labels
 from hyperfind.evaluation.metrics import worst_of_proba
+from hyperfind.evaluation.metrics import point_metrics
 from hyperfind.evaluation.predictions import export_predictions, softmax
 from hyperfind.data.swoop_dataset import IGNORE_LABEL, SwoopDataset
 from hyperfind.data.synthetic import load_synthetic_rows
 from hyperfind.data.volume_dataset import make_volume_loader
 from hyperfind.models.resnet3d import HyperfindResNet3D
 from hyperfind.training.losses import HyperfindLoss
+from hyperfind.training.early_stopping import from_config as early_stopper_from_config
 from hyperfind.utils.config import add_config_args, load_config, save_resolved_config
 from hyperfind.utils.device import resolve_device
 from hyperfind.utils.seeding import get_seed, get_split_seed, set_seed
@@ -301,7 +303,6 @@ def main(cfg: dict):
     lr           = cfg["training"].get("lr", 3e-4)
     weight_decay = cfg["training"].get("weight_decay", 1e-4)
     grad_clip    = cfg["training"].get("grad_clip", 1.0)
-    patience     = cfg["training"].get("patience", 10)
 
     # AMP: enabled by default on CUDA; always off on CPU
     use_amp = cfg["training"].get("amp", True) and device.type == "cuda"
@@ -315,13 +316,15 @@ def main(cfg: dict):
     scheduler   = CosineAnnealingLR(optimizer, T_max=n_epochs, eta_min=1e-6)
 
     # ── Training loop ─────────────────────────────────────────────────────────
-    best_val_bal_acc = -1.0      # below any score, so the first epoch always saves a checkpoint
-    no_improve       = 0
+    stopper          = early_stopper_from_config(cfg["training"])
+    best_val_bal_acc = float("nan")     # val balanced accuracy at the selected checkpoint
     best_ckpt_path   = out_dir / "best_model.pt"
 
     for epoch in range(1, n_epochs + 1):
         train_m = run_epoch(model, train_loader, criteria, optimizer, device, grad_clip, scaler)
-        val_m   = run_epoch(model, val_loader,   criteria, None,      device, scaler=None)
+        val_pred_epoch = {}
+        val_m   = run_epoch(model, val_loader,   criteria, None,      device, scaler=None,
+                            predictions=val_pred_epoch)
 
         scheduler.step()
         lr_now = scheduler.get_last_lr()[0]
@@ -343,19 +346,17 @@ def main(cfg: dict):
             lr_now,
         )
 
-        # Early stopping
-        if val_m["bal_acc"] > best_val_bal_acc:
+        # Early stopping on the validation score training.early_stop_metric (default balanced accuracy)
+        scores = {**point_metrics(val_pred_epoch["y"], val_pred_epoch["proba"]),
+                  "balanced_accuracy": val_m["bal_acc"], "loss": val_m["loss"]}
+        if stopper.update(stopper.score(scores), epoch):
             best_val_bal_acc = val_m["bal_acc"]
-            no_improve       = 0
             model.save(best_ckpt_path)
-            logger.info("  ✓ New best val balanced_accuracy=%.4f — checkpoint saved.",
-                        best_val_bal_acc)
-        else:
-            no_improve += 1
-            if no_improve >= patience:
-                logger.info("Early stopping at epoch %d (no improvement for %d epochs).",
-                            epoch, patience)
-                break
+            logger.info("  ✓ New best val %s=%.4f — checkpoint saved.", stopper.metric, stopper.best)
+        elif stopper.should_stop:
+            logger.info("Early stopping at epoch %d (no improvement in val %s for %d epochs).",
+                        epoch, stopper.metric, stopper.patience)
+            break
 
     # ── Test evaluation ────────────────────────────────────────────────────────
     logger.info("Loading best checkpoint for test evaluation...")
@@ -376,7 +377,7 @@ def main(cfg: dict):
         writer.add_scalar(f"test/{name}", val, 0)
 
     # per-scan probabilities (input to hyperfind.evaluation.evaluate) and the protocol metrics from them
-    results = {"best_val_balanced_accuracy": best_val_bal_acc}
+    results = {"best_val_balanced_accuracy": best_val_bal_acc, "early_stopping": stopper.summary()}
     for split, metrics, pred in [("val", val_m, val_pred), ("test", test_m, test_pred)]:
         results[split] = {**metrics, "protocol_metrics": export_predictions(
             out_dir, split, pred["scan_ids"], pred["y"], pred["proba"])}
