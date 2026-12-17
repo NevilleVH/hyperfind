@@ -1,0 +1,37 @@
+# Model C (3D ResNet-18): plane handling, pretraining, optimisation and loss.
+# One factor at a time from the baseline.
+#   python -m hyperfind.grid launch experiments/resnet3d_grid.yaml --runs-root /scratch/<user>/runs > submit_resnet3d.sh
+name: resnet3d_grid
+model: resnet3d
+description: 3D ResNet, one-factor-at-a-time grid.
+
+selection_metric: val.protocol_metrics.macro_auc
+report_metrics:
+  - val.protocol_metrics.auc_poor
+  - val.protocol_metrics.sensitivity_poor
+  - val.protocol_metrics.specificity_poor
+  - val.protocol_metrics.quadratic_kappa
+
+seeds: [42]
+
+variants:
+  baseline: {}
+  # How the shared trunk learns which plane it sees
+  plane_channel:
+    model.plane_embedding: channel
+  plane_pooled:
+    model.plane_embedding: pooled
+  # Pretraining and optimisation
+  no_pretraining:               # random initialisation instead of MedicalNet
+    pretrain.medicalnet_checkpoint: null
+  frozen_backbone:              # train the plane heads only
+    model.freeze_backbone: true
+  lr_low:
+    training.lr: 1.0e-4
+  # Loss ablations: which terms of Focal(class weights) + EMD matter?
+  loss_focal_only:
+    loss.use_emd: false
+  loss_emd_only:
+    loss.use_focal: false
+  loss_ce_emd:
+    loss.focal_gamma: 0
