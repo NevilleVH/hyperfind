@@ -32,5 +32,6 @@ output:
   run_dir: runs/rf_baseline
   cache_dir: runs/rf_baseline/iqm_cache     # IQMs cached here (re-extracting is slow)
 
-seed: 42
+seed: 42          # this run's randomness (forest bootstrap); vary to measure run-to-run noise
+split_seed: 42    # which participants go to train / val / test; keep fixed when comparing runs
 n_jobs: -1                                   # use all available CPUs

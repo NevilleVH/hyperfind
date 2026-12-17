@@ -88,4 +88,5 @@ training:
 output:
   run_dir: runs/resnet3d/run_01
 
-seed: 42
+seed: 42          # this run's randomness (initialisation, data order, dropout); vary to measure run-to-run noise
+split_seed: 42    # which participants go to train / val / test; keep fixed when comparing runs

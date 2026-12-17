@@ -54,6 +54,7 @@ from hyperfind.models.siamese_cnn import SiameseMILCNN
 from hyperfind.training.losses import HyperfindLoss
 from hyperfind.utils.config import add_config_args, load_config
 from hyperfind.utils.device import resolve_device
+from hyperfind.utils.seeding import get_seed, get_split_seed, set_seed
 
 logging.basicConfig(
     level=logging.INFO,
@@ -300,6 +301,8 @@ def evaluate(
 # ── main ─────────────────────────────────────────────────────────────────────
 
 def main(cfg: dict):
+    set_seed(get_seed(cfg))
+    split_seed = get_split_seed(cfg)
     run_dir = Path(cfg["output"]["run_dir"])
     run_dir.mkdir(parents=True, exist_ok=True)
     writer = SummaryWriter(log_dir=str(run_dir / "tb"))
@@ -314,12 +317,12 @@ def main(cfg: dict):
         qc_col=cfg["data"].get("qc_col", "QC_all_T2"),
         dataset_filter=cfg["data"].get("dataset_filter"),
         max_scans=cfg["data"].get("max_scans"),
-        subset_seed=cfg.get("seed", 42),
+        subset_seed=split_seed,
     )
     train_swoop, val_swoop, test_swoop = full_ds.split(
         val_frac=cfg["data"].get("val_frac", 0.15),
         test_frac=cfg["data"].get("test_frac", 0.15),
-        seed=cfg.get("seed", 42),
+        seed=split_seed,
     )
 
     # Optionally augment the training set with synthetic Poor scans (only those

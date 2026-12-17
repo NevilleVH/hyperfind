@@ -52,12 +52,12 @@ def _check(run, n_expected=None):
     return out
 
 
-def _run_rf(tmp_path, root, xl):
+def _run_rf(tmp_path, root, xl, name="rf", **seeds):
     from hyperfind.training.train_rf import main
     main({"data": _data(root, xl), "model": {"mode": "per_plane", "n_estimators": 20},
-          "output": {"run_dir": str(tmp_path / "rf"), "cache_dir": str(tmp_path / "rf_cache")},
-          "seed": 0, "n_jobs": 1})
-    return _check(tmp_path / "rf")
+          "output": {"run_dir": str(tmp_path / name), "cache_dir": str(tmp_path / "rf_cache")},
+          "seed": 0, "n_jobs": 1, **seeds})
+    return _check(tmp_path / name)
 
 
 def _run_resnet3d(tmp_path, root, xl):
@@ -69,7 +69,7 @@ def _run_resnet3d(tmp_path, root, xl):
     return _check(tmp_path / "resnet3d")
 
 
-def _run_cnn(tmp_path, root, xl, main_weight=1.0, name="cnn"):
+def _run_cnn(tmp_path, root, xl, main_weight=1.0, name="cnn", **seeds):
     from hyperfind.training.train_cnn import main
     main({"data": _data(root, xl),
           "model": {"img_size": 32, "pretrained": False, "embed_dim": 16, "attention_hidden": 8,
@@ -77,7 +77,7 @@ def _run_cnn(tmp_path, root, xl, main_weight=1.0, name="cnn"):
           "loss": {"use_emd": False, "use_focal": True, "main_weight": main_weight, "aux_weight": 0.5},
           "training": {"n_epochs": 1, "patience": 2, "amp": False},
           "output": {"run_dir": str(tmp_path / name), "cache_dir": str(tmp_path / f"{name}_cache")},
-          "device": "cpu", "seed": 0, "num_workers": 0})
+          "device": "cpu", "seed": 0, "num_workers": 0, **seeds})
     return _check(tmp_path / name)
 
 
@@ -104,3 +104,18 @@ def test_predictions_files_feed_the_evaluation_cli(tmp_path):
     cli.main([str(tmp_path / "rf" / "predictions_test.csv"), str(tmp_path / "resnet3d" / "predictions_test.csv"),
               "--names", "rf", "resnet3d", "--n-boot", "20", "--out", str(out)])
     assert out.is_file()
+
+
+def test_seed_changes_the_run_but_not_the_split_when_split_seed_is_fixed(tmp_path):
+    """Comparing runs over several seeds must score them on the same val and test scans."""
+    root, xl = _dataset(tmp_path)
+    for run in (_run_rf, _run_cnn):
+        a = run(tmp_path, root, xl, name=f"{run.__name__}_a", seed=1, split_seed=7)
+        b = run(tmp_path, root, xl, name=f"{run.__name__}_b", seed=2, split_seed=7)
+        assert a == b
+
+
+def test_split_seed_changes_the_split(tmp_path):
+    root, xl = _dataset(tmp_path, n=40)
+    splits = [_run_rf(tmp_path, root, xl, name=f"rf_{k}", seed=0, split_seed=k) for k in range(4)]
+    assert len({frozenset(sp["test"]) for sp in splits}) > 1
