@@ -367,8 +367,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     pl = sub.add_parser("launch", help="print (or run) the sbatch commands for a spec")
     _common(pl)
-    pl.add_argument("sbatch_args", nargs="*", metavar="SBATCH_ARG",
-                    help="extra sbatch arguments, after a `--`, e.g.  ... -- --account=biomed --partition=ada")
+    pl.epilog = "extra sbatch arguments go after a `--`, e.g.  launch SPEC --runs-root R -- --account=biomed --partition=ada"
     pl.add_argument("--skip-existing", action="store_true", help="skip runs that already have a results.json")
     pl.add_argument("--out", help="write the script here instead of stdout")
     pl.add_argument("--submit", action="store_true", help="run the script now (needs sbatch on this machine)")
@@ -379,7 +378,16 @@ def main(argv: Sequence[str] | None = None) -> int:
                     help="also show test metrics; only for the final, already chosen configs")
     pc.add_argument("--out", help="also write the table as TSV here")
 
+    # Everything after the first `--` is passed to sbatch.  Split it off here: argparse before Python 3.12
+    # rejects a `--` that follows options when a trailing positional list is declared.
+    argv = list(sys.argv[1:] if argv is None else argv)
+    sbatch_args: list = []
+    if "--" in argv:
+        i = argv.index("--")
+        argv, sbatch_args = argv[:i], argv[i + 1:]
     args = ap.parse_args(argv)
+    if sbatch_args and args.command != "launch":
+        ap.error("arguments after `--` are only for `launch`")
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     if not args.runs_root:
         ap.error("--runs-root is required (or set HYPERFIND_WORKDIR)")
@@ -390,7 +398,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         ap.error(str(e))
 
     if args.command == "launch":
-        script = render_script(spec, runs, args.runs_root, args.sbatch_args, args.skip_existing,
+        script = render_script(spec, runs, args.runs_root, sbatch_args, args.skip_existing,
                                provenance(args.repo_root))
         if args.submit:
             with tempfile.NamedTemporaryFile("w", suffix=".sh", delete=False) as fh:

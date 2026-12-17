@@ -182,6 +182,18 @@ def test_command_line_prints_the_script(tmp_path, capsys):
     assert out.count("jid=$(sbatch") == 2 and "--account=x" in out
 
 
+def test_arguments_after_double_dash_go_to_sbatch_wherever_the_options_are(tmp_path, capsys):
+    f = _spec_file(tmp_path)
+    # an option after the positional spec, then `--` with several arguments (fails in argparse < 3.12 if
+    # the `--` is left to argparse)
+    assert grid.main(["launch", str(f), "--variants", "low", "--runs-root", "/r", "--repo-root", str(REPO),
+                      "--", "--account=x", "--partition=y"]) == 0
+    out = capsys.readouterr().out
+    assert "--account=x --partition=y" in out
+    with pytest.raises(SystemExit):
+        grid.main(["collect", str(f), "--runs-root", "/r", "--repo-root", str(REPO), "--", "--account=x"])
+
+
 # ── collecting results ────────────────────────────────────────────────────────
 
 def _write_result(root, spec, run_name, macro_auc, auc_poor=0.5, test_auc=0.99):
