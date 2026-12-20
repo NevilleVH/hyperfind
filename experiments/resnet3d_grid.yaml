@@ -30,6 +30,10 @@ variants:
     training.lr: 1.0e-4         # clearly better than the 3e-4 baseline on val (3 seeds)
   lr_lower:                     # does the gain continue one step further down?
     training.lr: 3.0e-5
+  lr_lowest:                    # brackets the optimum: if 1e-5 is no better than 3e-5, the curve has flattened
+    training.lr: 1.0e-5
+  short_schedule:               # cosine runs over n_epochs; early stopping ends runs at epochs 21-45 with the LR still high
+    training.n_epochs: 30
   lr_low_plane_pooled:          # 1e-4 with the pooled plane embedding, which raised Poor AUC; factors so far were varied one at a time
     training.lr: 1.0e-4
     model.plane_embedding: pooled
