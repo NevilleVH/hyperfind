@@ -14,6 +14,10 @@ nothing but Python and PyYAML and can be run on a laptop.  ``collect`` reads eac
 and ranks the variants on the spec's validation metric.  Test metrics are left out unless
 ``--include-test`` is given, so the test split stays sealed while configs are being chosen.
 
+An override value may contain ``${NAME}``, filled from ``launch --var NAME=VALUE`` (for example the path of a
+file that exists only on the cluster).  A name left undefined is an error, and the values used are written into
+the generated script.
+
 Run directories are ``<runs-root>/<spec name>/<variant>_s<seed>``.  The launcher sets only ``seed`` and
 ``output.run_dir``; cache directories come from the base config, so runs share them.
 """
@@ -189,19 +193,40 @@ def run_dir(runs_root, spec: Spec, run: Run) -> Path:
     return Path(runs_root) / spec.name / run.name
 
 
-def set_flags(spec: Spec, run: Run, runs_root) -> list:
+_VAR = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
+
+
+def expand_variables(value: Any, variables: Mapping[str, str] | None) -> Any:
+    """Replace ``${NAME}`` in a string (or in the strings inside a list or mapping) with ``variables[NAME]``."""
+    if isinstance(value, str):
+        def fill(m):
+            if variables is None or m.group(1) not in variables:
+                raise SpecError(f"${{{m.group(1)}}} is used in the spec but not defined; "
+                                f"pass --var {m.group(1)}=<value>")
+            return str(variables[m.group(1)])
+        return _VAR.sub(fill, value)
+    if isinstance(value, list):
+        return [expand_variables(v, variables) for v in value]
+    if isinstance(value, dict):
+        return {k: expand_variables(v, variables) for k, v in value.items()}
+    return value
+
+
+def set_flags(spec: Spec, run: Run, runs_root, variables: Mapping[str, str] | None = None) -> list:
     """The ``--set`` arguments for one run: its variant's overrides, then the seed and run directory."""
-    items = {**run.overrides, "seed": run.seed, "output.run_dir": str(run_dir(runs_root, spec, run))}
+    items = {**expand_variables(dict(run.overrides), variables), "seed": run.seed,
+             "output.run_dir": str(run_dir(runs_root, spec, run))}
     return [arg for k, v in items.items() for arg in ("--set", f"{k}={yaml_scalar(v)}")]
 
 
-def sbatch_command(spec: Spec, run: Run, runs_root, sbatch_args: Sequence[str] = ()) -> list:
+def sbatch_command(spec: Spec, run: Run, runs_root, sbatch_args: Sequence[str] = (),
+                   variables: Mapping[str, str] | None = None) -> list:
     script, takes_model = SLURM_SCRIPTS[spec.model]
     extra = list(sbatch_args)
     if not any(a.startswith("--mail-type") for a in extra):
         extra.append("--mail-type=FAIL")           # one mail per failure, not three per run
     return ["sbatch", "--parsable", *extra, f"--job-name={spec.name}_{run.name}", script,
-            *([spec.model] if takes_model else []), *set_flags(spec, run, runs_root)]
+            *([spec.model] if takes_model else []), *set_flags(spec, run, runs_root, variables)]
 
 
 def _git(repo_root, *args) -> str | None:
@@ -233,7 +258,8 @@ def _spec_copy(spec: Spec, exp_dir) -> list:
 
 
 def render_script(spec: Spec, runs: Sequence[Run], runs_root, sbatch_args: Sequence[str] = (),
-                  skip_existing: bool = False, commit: str = "unknown") -> str:
+                  skip_existing: bool = False, commit: str = "unknown",
+                  variables: Mapping[str, str] | None = None) -> str:
     q = shlex.quote
     exp_dir = Path(runs_root) / spec.name
     slurm_script = SLURM_SCRIPTS[spec.model][0]
@@ -243,6 +269,7 @@ def render_script(spec: Spec, runs: Sequence[Run], runs_root, sbatch_args: Seque
         f"# spec:    {spec.path} (sha256 {spec.sha256})",
         f"# commit:  {commit}",
         f"# runs:    {len(runs)} -> {exp_dir}",
+        *(f"# var:     {k}={v}" for k, v in (variables or {}).items()),
         "# Run with `bash <this file>` from the repository root.",
         "set -euo pipefail",
         f'[ -f {q(slurm_script)} ] || {{ echo "Run this from the repository root." >&2; exit 1; }}',
@@ -254,7 +281,7 @@ def render_script(spec: Spec, runs: Sequence[Run], runs_root, sbatch_args: Seque
         "",
     ]
     for run in runs:
-        cmd = shlex.join(sbatch_command(spec, run, runs_root, sbatch_args))
+        cmd = shlex.join(sbatch_command(spec, run, runs_root, sbatch_args, variables))
         record = (f"""printf '%s\\t%s\\t%s\\t%s\\n' {q(run.name)} "$jid" {q(spec.sha256)} {q(commit)} """
                   f'>> "$MANIFEST"')
         body = [f"jid=$({cmd})", record, f'echo "{run.name} -> job $jid"']
@@ -383,6 +410,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     _common(pl)
     pl.epilog = "extra sbatch arguments go after a `--`, e.g.  launch SPEC --runs-root R -- --account=biomed --partition=ada"
     pl.add_argument("--skip-existing", action="store_true", help="skip runs that already have a results.json")
+    pl.add_argument("--var", action="append", default=[], metavar="NAME=VALUE",
+                    help="value for ${NAME} in the spec's overrides (repeatable)")
     pl.add_argument("--out", help="write the script here instead of stdout")
     pl.add_argument("--submit", action="store_true", help="run the script now (needs sbatch on this machine)")
 
@@ -412,8 +441,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         ap.error(str(e))
 
     if args.command == "launch":
-        script = render_script(spec, runs, args.runs_root, sbatch_args, args.skip_existing,
-                               provenance(args.repo_root))
+        variables = {}
+        for item in args.var:
+            name, sep, value = item.partition("=")
+            if not sep or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name):
+                ap.error(f"--var expects NAME=VALUE, got {item!r}")
+            variables[name] = value
+        try:
+            script = render_script(spec, runs, args.runs_root, sbatch_args, args.skip_existing,
+                                   provenance(args.repo_root), variables)
+        except SpecError as e:
+            ap.error(str(e))
         if args.submit:
             with tempfile.NamedTemporaryFile("w", suffix=".sh", delete=False) as fh:
                 fh.write(script)

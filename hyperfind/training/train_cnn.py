@@ -334,7 +334,8 @@ def main(cfg: dict):
     if synth_tsv:
         import pandas as pd
         synth_df = load_synthetic_rows(
-            synth_tsv, train_participants=train_swoop.df["participant_id"].unique()
+            synth_tsv, train_participants=train_swoop.df["participant_id"].unique(),
+            max_scans=cfg["data"].get("synthetic_max_scans"), seed=split_seed,
         )
         train_swoop.df = pd.concat([train_swoop.df, synth_df], ignore_index=True)
         logger.info(

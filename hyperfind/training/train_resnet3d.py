@@ -245,7 +245,8 @@ def main(cfg: dict):
     if synth_tsv:
         import pandas as pd
         synth_df = load_synthetic_rows(
-            synth_tsv, train_participants=train_df["participant_id"].unique()
+            synth_tsv, train_participants=train_df["participant_id"].unique(),
+            max_scans=cfg["data"].get("synthetic_max_scans"), seed=split_seed,
         )
         train_df = pd.concat([train_df, synth_df], ignore_index=True)
         logger.info("Added %d synthetic Poor scans; total train=%d",

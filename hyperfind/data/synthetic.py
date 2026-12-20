@@ -37,6 +37,8 @@ REQUIRED_COLUMNS = ("scan_name", "participant_id", "qc_label", "axi_path")
 def load_synthetic_rows(
     tsv_path: str | Path,
     train_participants: Optional[Iterable] = None,
+    max_scans: Optional[int] = None,
+    seed: int = 0,
 ) -> pd.DataFrame:
     """
     Read a synthetic-label TSV and return rows ready to append to the training set.
@@ -48,6 +50,12 @@ def load_synthetic_rows(
     train_participants : iterable | None
         Participant IDs in the training split.  Rows from any other participant
         are dropped (see module docstring).  Pass None to keep everything.
+    max_scans : int | None
+        Keep at most this many synthetic scans, drawn at random (``seed``) from those that
+        remain after the leakage filter.  Lets one generated set serve a dose-response
+        comparison.  None keeps them all.
+    seed : int
+        Seed of that draw; use the split seed so every run of a comparison gets the same scans.
 
     Returns
     -------
@@ -114,5 +122,12 @@ def load_synthetic_rows(
                 "(avoids leakage); keeping %d.", int((~keep).sum()), int(keep.sum()),
             )
         df = df[keep]
+
+    if max_scans is not None:
+        if max_scans < 0:
+            raise ValueError(f"synthetic max_scans must be >= 0, got {max_scans}")
+        if len(df) > max_scans:
+            logger.info("Using %d of %d synthetic scans (seed %d).", max_scans, len(df), seed)
+            df = df.sample(n=max_scans, random_state=seed).sort_index()
 
     return df.reset_index(drop=True)

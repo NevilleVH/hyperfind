@@ -160,3 +160,37 @@ def test_an_unknown_stopping_metric_fails_before_training(tmp_path):
     root, xl = _dataset(tmp_path)
     with pytest.raises(ValueError, match="early_stop_metric"):
         _run_cnn(tmp_path, root, xl, name="cnn_bad", training={"early_stop_metric": "accuracy"})
+
+
+@pytest.mark.parametrize("trainer", ["cnn", "resnet3d"])
+def test_trainers_pass_the_synthetic_cap_and_the_split_seed(tmp_path, monkeypatch, trainer):
+    root, xl = _dataset(tmp_path)
+    calls = []
+
+    def spy(tsv, train_participants=None, max_scans=None, seed=0):
+        calls.append({"tsv": tsv, "max_scans": max_scans, "seed": seed,
+                      "n_participants": len(list(train_participants))})
+        return pd.DataFrame()
+
+    monkeypatch.setattr(f"hyperfind.training.train_{trainer}.load_synthetic_rows", spy)
+    data = {"synthetic_label_file": "synthetic.tsv", "synthetic_max_scans": 7}
+    if trainer == "cnn":
+        import hyperfind.training.train_cnn as t
+        cfg_data = {**_data(root, xl), **data}
+        t.main({"data": cfg_data,
+                "model": {"img_size": 32, "pretrained": False, "embed_dim": 16, "attention_hidden": 8,
+                          "aux_heads": True},
+                "loss": {"use_emd": False, "use_focal": True, "main_weight": 1.0, "aux_weight": 0.5},
+                "training": {"n_epochs": 1, "patience": 2, "amp": False},
+                "output": {"run_dir": str(tmp_path / "cnn_syn"), "cache_dir": str(tmp_path / "cnn_syn_cache")},
+                "device": "cpu", "seed": 1, "split_seed": 9, "num_workers": 0})
+    else:
+        import hyperfind.training.train_resnet3d as t
+        cfg_data = {**_data(root, xl), "cache_dir": str(tmp_path / "r3_cache"), "num_workers": 0, **data}
+        t.main({"data": cfg_data,
+                "model": {"target_shape": [16, 16, 4], "batch_size": 2, "base_channels": 8},
+                "loss": {}, "pretrain": {}, "training": {"n_epochs": 1, "patience": 2, "amp": False},
+                "output": {"run_dir": str(tmp_path / "r3_syn")}, "seed": 1, "split_seed": 9})
+    assert len(calls) == 1
+    assert (calls[0]["tsv"], calls[0]["max_scans"], calls[0]["seed"]) == ("synthetic.tsv", 7, 9)
+    assert calls[0]["n_participants"] > 0
