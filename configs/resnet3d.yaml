@@ -27,7 +27,7 @@ data:
   test_frac: 0.15
 
   # Pre-process and cache volumes as .npy for faster subsequent epochs
-  cache_dir: data/volume_cache_128x128x32
+  cache_dir: ${HYPERFIND_WORKDIR:-.}/runs/resnet3d/volume_cache_128x128x32
 
   # DataLoader workers (0 = main process only; safer in containers)
   num_workers: 2
@@ -89,7 +89,7 @@ training:
                           # set false to debug NaN losses or when running on CPU
 
 output:
-  run_dir: runs/resnet3d/run_01
+  run_dir: ${HYPERFIND_WORKDIR:-.}/runs/resnet3d/run_01
 
 seed: 42          # this run's randomness (initialisation, data order, dropout); vary to measure run-to-run noise
 split_seed: 42    # which participants go to train / val / test; keep fixed when comparing runs

@@ -95,6 +95,14 @@ singularity exec --nv "${SIF}" python -c \
 # ── Run training ──────────────────────────────────────────────────────────────
 # --bind mounts the repo and (if it exists) a separate data directory so that
 # NIfTI files and volume caches stored outside the repo are also reachable.
+# Machine-specific settings (data and label paths) go in configs/local.yaml, which is gitignored and layered on top
+# of the model config when it exists; see configs/hpc.example.yaml.
+CONFIGS="/workspace/${CONFIG}"
+if [ -f "${REPO_DIR}/configs/local.yaml" ]; then
+    CONFIGS="${CONFIGS} /workspace/configs/local.yaml"
+fi
+echo " Configs:   ${CONFIGS}"
+
 BIND_ARGS="--bind ${REPO_DIR}:/workspace"
 if [ -n "${HYPERFIND_WORKDIR:-}" ]; then
     BIND_ARGS="${BIND_ARGS} --bind ${HYPERFIND_WORKDIR}:${HYPERFIND_WORKDIR}"
@@ -108,7 +116,7 @@ singularity exec --nv \
     --env PYTHONPATH=/workspace \
     "${SIF}" \
     python -m "hyperfind.training.train_${MODEL}" \
-        --config "/workspace/${CONFIG}" \
+        --config ${CONFIGS} \
         "${@:2}"
 
 echo "======================================================"

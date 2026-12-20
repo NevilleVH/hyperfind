@@ -1,6 +1,7 @@
 """Config merging, --set overrides, output sub-directory and device selection."""
 
 import argparse
+from pathlib import Path
 import logging
 
 import pytest
@@ -169,3 +170,54 @@ def test_save_resolved_config_never_stops_a_run(tmp_path, caplog):
         assert save_resolved_config({"x": object()}, tmp_path) is None
         assert save_resolved_config({"x": 1}, tmp_path / "missing_dir") is None
     assert caplog.text.count("Could not save the resolved config") == 2
+
+
+# ── ${NAME} / ${NAME:-default} from the environment ──────────────────────────
+
+from hyperfind.utils.config import expand_env  # noqa: E402
+
+
+def test_expand_env_uses_the_variable_then_the_default():
+    assert expand_env("${W:-.}/runs/x", {"W": "/scratch/u"}) == "/scratch/u/runs/x"
+    assert expand_env("${W:-.}/runs/x", {}) == "./runs/x"
+    assert expand_env("${W:-.}/runs/x", {"W": ""}) == "./runs/x"          # empty counts as unset
+    assert expand_env("${W:-}x", {}) == "x"                              # empty default is allowed
+    assert expand_env(["${A}", {"k": "${A}/b"}, 3, None], {"A": "z"}) == ["z", {"k": "z/b"}, 3, None]
+
+
+def test_expand_env_without_a_default_is_an_error_when_unset():
+    with pytest.raises(ValueError, match="NOPE"):
+        expand_env("${NOPE}/x", {})
+
+
+def test_load_config_expands_files_and_overrides(tmp_path, monkeypatch):
+    f = tmp_path / "c.yaml"
+    f.write_text("output:\n  run_dir: ${HYPERFIND_WORKDIR:-.}/runs/r\n  cache_dir: ${HYPERFIND_WORKDIR:-.}/runs/r/cache\n")
+    monkeypatch.delenv("HYPERFIND_WORKDIR", raising=False)
+    assert load_config(f)["output"]["run_dir"] == "./runs/r"
+    monkeypatch.setenv("HYPERFIND_WORKDIR", "/scratch/u")
+    cfg = load_config(f, ["output.other=${HYPERFIND_WORKDIR}/o"])
+    assert cfg["output"]["run_dir"] == "/scratch/u/runs/r" and cfg["output"]["other"] == "/scratch/u/o"
+    cfg = load_config(f, ["output.subdir=local"])                         # subdir logic sees the expanded paths
+    assert cfg["output"]["run_dir"] == "/scratch/u/runs/local/r"
+    assert cfg["output"]["cache_dir"] == "/scratch/u/runs/local/r/cache"
+
+
+@pytest.mark.parametrize("name", ["rf", "cnn", "resnet3d", "synthetic"])
+def test_shipped_configs_keep_outputs_under_the_workdir_when_set(name, monkeypatch):
+    repo = Path(__file__).resolve().parents[1]
+    monkeypatch.setenv("HYPERFIND_WORKDIR", "/scratch/u")
+    cfg = load_config(repo / "configs" / f"{name}.yaml")
+    paths = [cfg["output"].get(k) for k in ("run_dir", "cache_dir", "synthetic_dir")] + [cfg.get("data", {}).get("cache_dir")]
+    assert [p for p in paths if p] and all(p.startswith("/scratch/u/") for p in paths if p)
+    monkeypatch.delenv("HYPERFIND_WORKDIR")
+    cfg = load_config(repo / "configs" / f"{name}.yaml")                  # elsewhere: relative, as before
+    assert all(not p.startswith("/") for p in (cfg["output"].get("run_dir"),) if p)
+
+
+def test_slurm_scripts_layer_local_yaml_after_the_model_config():
+    repo = Path(__file__).resolve().parents[1]
+    for script in ("slurm_train.sh", "slurm_rf.sh"):
+        text = (repo / "scripts" / script).read_text()
+        assert "configs/local.yaml" in text and "--config ${CONFIGS}" in text
+        assert text.index('CONFIGS="/workspace/${CONFIG}"') < text.index('CONFIGS="${CONFIGS} /workspace/configs/local.yaml"')
