@@ -27,7 +27,12 @@ variants:
   frozen_backbone:              # train the plane heads only
     model.freeze_backbone: true
   lr_low:
+    training.lr: 1.0e-4         # clearly better than the 3e-4 baseline on val (3 seeds)
+  lr_lower:                     # does the gain continue one step further down?
+    training.lr: 3.0e-5
+  lr_low_plane_pooled:          # 1e-4 with the pooled plane embedding, which raised Poor AUC; factors so far were varied one at a time
     training.lr: 1.0e-4
+    model.plane_embedding: pooled
   # Early stopping rule: the default stops on val balanced accuracy, a noisy score
   stop_macro_auc:
     training.early_stop_metric: macro_auc
