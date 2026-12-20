@@ -60,8 +60,8 @@ corruption:
   n_synthetic: 1
 
 output:
-  synthetic_dir: data/synthetic_poor     # where NIfTIs and label TSV are saved
-  run_dir: runs/synthetic_validation/tb  # TensorBoard IQM overlap logs
+  synthetic_dir: ${HYPERFIND_WORKDIR:-.}/data/synthetic_poor     # where NIfTIs and label TSV are saved
+  run_dir: ${HYPERFIND_WORKDIR:-.}/runs/synthetic_validation/tb  # TensorBoard IQM overlap logs
 
 # Compute Bhattacharyya coefficient between real and synthetic Poor IQMs
 validate_iqms: true

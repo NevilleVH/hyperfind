@@ -6,6 +6,9 @@ Config loading shared by all training scripts.
 * ``--set key.sub=value``     — one-off command-line overrides (repeatable).
   Values are parsed as YAML, so ``--set data.max_scans=40``,
   ``--set data.dataset_filter=[khula]`` and ``--set model.pretrained=false`` work.
+* ``${NAME}`` / ``${NAME:-default}`` in any string value is filled from the environment, so a tracked
+  config can say ``${HYPERFIND_WORKDIR:-.}/runs/x`` and land on /scratch on the cluster and under the repo
+  elsewhere.  A name that is not set and has no default is an error.
 * ``output.subdir``           — if set, ``run_dir`` and cache dirs are redirected
   into a sibling sub-directory so local/subset runs never overwrite full runs.
 """
@@ -15,6 +18,8 @@ from __future__ import annotations
 import argparse
 import copy
 import logging
+import os
+import re
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -62,6 +67,28 @@ def apply_overrides(cfg: dict, overrides: Iterable[str] | None) -> dict:
     return cfg
 
 
+_ENV_REF = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}")
+
+
+def expand_env(value: Any, env: dict | None = None) -> Any:
+    """Fill ``${NAME}`` and ``${NAME:-default}`` in every string of a config value from the environment."""
+    env = os.environ if env is None else env
+    if isinstance(value, str):
+        def fill(m):
+            name, default = m.group(1), m.group(2)
+            if env.get(name):                       # unset and empty both fall back to the default
+                return env[name]
+            if default is not None:
+                return default
+            raise ValueError(f"Config uses ${{{name}}} but the environment variable {name} is not set")
+        return _ENV_REF.sub(fill, value)
+    if isinstance(value, list):
+        return [expand_env(v, env) for v in value]
+    if isinstance(value, dict):
+        return {k: expand_env(v, env) for k, v in value.items()}
+    return value
+
+
 def apply_output_subdir(cfg: dict) -> dict:
     """Redirect output/cache paths into ``<parent>/<subdir>/<name>`` when ``output.subdir`` is set."""
     out = cfg.get("output") or {}
@@ -100,6 +127,7 @@ def load_config(paths: str | Path | Iterable[str | Path], overrides: Iterable[st
         with open(p) as f:
             cfg = deep_merge(cfg, yaml.safe_load(f) or {})
     apply_overrides(cfg, overrides)
+    cfg = expand_env(cfg)
     apply_output_subdir(cfg)
     return cfg
 

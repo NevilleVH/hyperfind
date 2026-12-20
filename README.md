@@ -212,14 +212,14 @@ sbatch scripts/slurm_rf.sh --set model.mode=concat --set output.run_dir=runs/rf_
 Run `sbatch` from the repository root (the scripts take the repo location from `$SLURM_SUBMIT_DIR`, and `hyperfind.sif` is looked up there) and create `logs/` first, because Slurm opens the log files before the script starts. **Data and outputs on `/scratch`.** Where the home quota is small, put the data and run outputs on scratch and tell the scripts where with one variable. Singularity binds only `$HOME`, `/tmp` and the current directory by default, so the script binds this directory explicitly:
 
 ```bash
-export HYPERFIND_WORKDIR=/scratch/$USER/hyperfind     # contains data/ (W1_LF/, W2_LF/, labels/)
-sbatch scripts/slurm_rf.sh --set output.run_dir=$HYPERFIND_WORKDIR/runs/rf \
-                           --set output.cache_dir=$HYPERFIND_WORKDIR/runs/rf/iqm_cache
-sbatch scripts/slurm_train.sh cnn --set output.run_dir=$HYPERFIND_WORKDIR/runs/cnn \
-                                  --set output.cache_dir=$HYPERFIND_WORKDIR/runs/cnn/vol_cache
-sbatch scripts/slurm_train.sh resnet3d --set output.run_dir=$HYPERFIND_WORKDIR/runs/resnet3d \
-                                       --set data.cache_dir=$HYPERFIND_WORKDIR/volume_cache
+export HYPERFIND_WORKDIR=/scratch/$USER      # outputs and caches go to $HYPERFIND_WORKDIR/runs/...
+cp configs/hpc.example.yaml configs/local.yaml   # once: set data_root and label_files (untracked)
+sbatch scripts/slurm_rf.sh
+sbatch scripts/slurm_train.sh cnn
+sbatch scripts/slurm_train.sh resnet3d
 ```
+
+The tracked configs write `output.run_dir`, `output.cache_dir` and `data.cache_dir` as `${HYPERFIND_WORKDIR:-.}/runs/...`: any `${NAME}` or `${NAME:-default}` in a config string is filled from the environment (an unset name without a default is an error), so the same file puts outputs on scratch on the cluster and under the repository elsewhere. Machine-specific data paths live in `configs/local.yaml`, which the Slurm scripts layer on top of the model config when it exists, so the tracked configs never need editing on the cluster and `git pull` cannot conflict with them. (`--set` still overrides anything, as before.)
 
 `$HYPERFIND_WORKDIR/data` is then used in place of `<repo>/data`, and extra arguments after the model name are passed to the trainer. Scratch is usually not backed up: copy `predictions_*.csv`, `results.json` and model files you want to keep back to `/home` after a run.
 
@@ -257,6 +257,7 @@ hyperfind/
 │   ├── cnn.yaml                  #   Model B
 │   ├── resnet3d.yaml             #   Model C
 │   ├── local.example.yaml        #   overlay for quick runs on a small subset
+│   ├── hpc.example.yaml          #   cluster overlay: data and label paths only
 │   └── synthetic.yaml            #   synthetic Poor scan generation
 ├── experiments/                  # grid specs: variants x seeds, ranking metric (see Experiment grids)
 ├── hyperfind/                    # importable package

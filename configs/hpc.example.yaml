@@ -1,0 +1,12 @@
+# ── Cluster overlay: data locations only ─────────────────────────────────────
+# Copy to configs/local.yaml on the cluster (untracked) and set your paths; scripts/slurm_*.sh then layer it on
+# top of the model config.  Do not copy local.example.yaml for this: that one shrinks runs to a laptop subset.
+#
+#   cp configs/hpc.example.yaml configs/local.yaml
+#   export HYPERFIND_WORKDIR=/scratch/<user>      # run outputs and caches go to <workdir>/runs/...
+
+data:
+  data_root: /scratch/<user>/data/data            # contains W1_LF/ and W2_LF/
+  label_files:
+    - /scratch/<user>/data/meta/<Khula labels>.xlsx
+    - /scratch/<user>/data/meta/<SPACE labels>.xlsx
