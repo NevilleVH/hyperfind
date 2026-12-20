@@ -301,3 +301,33 @@ def test_cache_is_shared_between_a_synthetic_row_and_its_source(dataset_dir, tmp
     n_after_source = len(list(cache.iterdir()))                     # 3 planes
     sds[len(ds.df) - 1]                                             # synthetic: only the axial file is new
     assert n_after_source == 3 and len(list(cache.iterdir())) == 4
+
+
+def _many_rows(tmp_path, n, participants=("100001", "100002", "100003")):
+    return _write_tsv(tmp_path, [
+        {"scan_name": f"s{i}", "participant_id": participants[i % len(participants)], "qc_label": "Poor",
+         "axi_path": _nii(tmp_path, f"v{i}")} for i in range(n)])
+
+
+def test_max_scans_keeps_a_seeded_subset_of_the_rows_that_pass_the_leakage_filter(tmp_path):
+    tsv = _many_rows(tmp_path, 12)
+    train = ["100001", "100002"]                                   # 8 of the 12 rows
+    a = load_synthetic_rows(tsv, train_participants=train, max_scans=5, seed=3)
+    b = load_synthetic_rows(tsv, train_participants=train, max_scans=5, seed=3)
+    c = load_synthetic_rows(tsv, train_participants=train, max_scans=5, seed=4)
+    assert len(a) == 5 and a["scan_name"].tolist() == b["scan_name"].tolist()
+    assert set(a["participant_id"]) <= set(train)                  # never from a validation/test child
+    assert a["scan_name"].is_unique
+    assert a["scan_name"].tolist() != c["scan_name"].tolist()      # another seed, another draw
+
+
+def test_max_scans_larger_than_available_keeps_everything_and_none_means_all(tmp_path):
+    tsv = _many_rows(tmp_path, 4)
+    assert len(load_synthetic_rows(tsv, max_scans=10)) == 4
+    assert len(load_synthetic_rows(tsv, max_scans=None)) == 4
+    assert len(load_synthetic_rows(tsv, max_scans=0)) == 0
+
+
+def test_negative_max_scans_is_an_error(tmp_path):
+    with pytest.raises(ValueError, match="max_scans"):
+        load_synthetic_rows(_many_rows(tmp_path, 2), max_scans=-1)

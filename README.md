@@ -135,7 +135,7 @@ bash submit_cnn.sh
 python -m hyperfind.grid collect experiments/cnn_grid.yaml --runs-root /scratch/<user>/runs
 ```
 
-`--runs-root` defaults to `$HYPERFIND_WORKDIR/runs`. Runs go to `<runs-root>/<spec name>/<variant>_s<seed>`. The generated script saves a copy of itself, the spec file (`spec_<checksum>.yaml`, written from text embedded in the script, so the cluster needs no copy of it) and a `manifest.tsv` (run, job id, spec checksum, commit) next to the runs, and asks Slurm to mail on failure only. Every training run also writes the config it actually used (files merged, `--set` overrides applied, seeds included) to `config_resolved.yaml` in its run directory. `--skip-existing` leaves out runs that already have a `results.json`; `--variants` and `--seeds` narrow a grid, for example `--variants baseline --seeds 1 2 3 4 5` to measure the seed noise a difference has to beat.
+An override value may contain `${NAME}`, filled from `--var NAME=VALUE` at launch (for a path that exists only on the cluster); an undefined name is an error and the values used are recorded in the generated script. `--runs-root` defaults to `$HYPERFIND_WORKDIR/runs`. Runs go to `<runs-root>/<spec name>/<variant>_s<seed>`. The generated script saves a copy of itself, the spec file (`spec_<checksum>.yaml`, written from text embedded in the script, so the cluster needs no copy of it) and a `manifest.tsv` (run, job id, spec checksum, commit) next to the runs, and asks Slurm to mail on failure only. Every training run also writes the config it actually used (files merged, `--set` overrides applied, seeds included) to `config_resolved.yaml` in its run directory. `--skip-existing` leaves out runs that already have a `results.json`; `--variants` and `--seeds` narrow a grid, for example `--variants baseline --seeds 1 2 3 4 5` to measure the seed noise a difference has to beat.
 
 `collect` shows validation metrics only, as mean and standard deviation over seeds, ranked on `selection_metric`, with each variant's difference from the baseline and a note when it is inside the baseline's seed noise. `--include-test` adds the test metrics; use it only for the final configs, never to choose one. A spec cannot override `seed`, `split_seed` or `output.run_dir`, cannot name a key that is not in the base config, and cannot rank on a test metric.
 
@@ -176,16 +176,19 @@ Poor scans are rare. `scripts/generate_synthetic.py` creates extra Poor training
 python -m scripts.generate_synthetic --config configs/synthetic.yaml     # run from the repo root
 ```
 
-Enable the result in `configs/cnn.yaml` or `configs/resnet3d.yaml` (Models B and C) by uncommenting:
+Enable the result in `configs/cnn.yaml` or `configs/resnet3d.yaml` (Models B and C) by setting (or passing `--set data.synthetic_label_file=...`):
 
 ```yaml
 data:
   synthetic_label_file: data/synthetic_poor/synthetic_labels.tsv
+  synthetic_max_scans: null   # or an integer: keep a random (split_seed) subset of that many usable synthetic scans
 ```
 
 Synthetic rows are complete scans (axial, coronal and sagittal paths plus per-orientation labels), so Models B and C use them like real ones.
 
 Synthetic scans are added to the **training set only**, and only those whose *source participant* is in the training split are used: a synthetic scan is a corrupted copy of a real one, so using copies of validation or test children would leak. A configured `synthetic_label_file` that does not exist is an error, not a silent skip.
+
+`synthetic_max_scans` caps how many synthetic scans are used, to test how much synthetic data helps. The subset is drawn with `split_seed` from the rows that pass the leakage filter, so it is the same for every run of a grid. The `synthetic_100`, `synthetic_300` and `synthetic_all` variants of `experiments/cnn_grid.yaml` use it; they take the label file from `--var SYNTHETIC_LABELS=<path>` at launch.
 
 ## Running on HPC
 

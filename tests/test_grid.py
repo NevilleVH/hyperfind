@@ -297,3 +297,53 @@ def test_collect_command_line_writes_a_tsv(tmp_path, capsys):
                       "--out", str(out)]) == 0
     assert "baseline" in capsys.readouterr().out
     assert out.read_text().splitlines()[0].split("\t")[:2] == ["variant", "runs"]
+
+
+# ── ${NAME} placeholders in override values ───────────────────────────────────
+
+def _synthetic_spec(tmp_path):
+    return _load(tmp_path, variants={"baseline": {},
+                                     "syn": {"data.synthetic_label_file": "${SYNTHETIC_LABELS}",
+                                             "data.synthetic_max_scans": 100}})
+
+
+def test_expand_variables_fills_strings_lists_and_mappings():
+    v = {"A": "/x", "B": "2"}
+    assert grid.expand_variables("${A}/f_${B}.tsv", v) == "/x/f_2.tsv"
+    assert grid.expand_variables(["${A}", 1, {"k": "${B}"}], v) == ["/x", 1, {"k": "2"}]
+    assert grid.expand_variables(3.5, v) == 3.5 and grid.expand_variables("plain", None) == "plain"
+    with pytest.raises(SpecError, match=r"\$\{C\}.*--var C="):
+        grid.expand_variables("${C}", v)
+
+
+def test_a_variable_is_only_needed_by_runs_that_use_it(tmp_path):
+    spec = _synthetic_spec(tmp_path)
+    base, syn = grid.expand(spec, seeds=[1])
+    assert "--set" in grid.set_flags(spec, base, "/r")                       # no variable involved
+    with pytest.raises(SpecError, match="SYNTHETIC_LABELS"):
+        grid.set_flags(spec, syn, "/r")
+    sets = grid.set_flags(spec, syn, "/r", {"SYNTHETIC_LABELS": "/scratch/u/syn.tsv"})
+    assert "data.synthetic_label_file=/scratch/u/syn.tsv" in sets
+    assert "data.synthetic_max_scans=100" in sets
+
+
+def test_launch_takes_variables_and_records_them(tmp_path, capsys):
+    f = _spec_file(tmp_path, variants={"syn": {"data.synthetic_label_file": "${SYNTHETIC_LABELS}"}})
+    base = ["launch", str(f), "--runs-root", "/r", "--repo-root", str(REPO)]
+    with pytest.raises(SystemExit):                                          # undefined variable
+        grid.main(base)
+    assert "SYNTHETIC_LABELS" in capsys.readouterr().err
+    with pytest.raises(SystemExit):                                          # malformed --var
+        grid.main(base + ["--var", "no_equals_sign"])
+    assert grid.main(base + ["--var", "SYNTHETIC_LABELS=/s/a=b.tsv"]) == 0
+    out = capsys.readouterr().out
+    assert "# var:     SYNTHETIC_LABELS=/s/a=b.tsv" in out
+    assert "data.synthetic_label_file=/s/a=b.tsv" in out
+
+
+def test_shipped_cnn_grid_has_synthetic_variants_that_need_the_variable():
+    spec = grid.load_spec(REPO / "experiments" / "cnn_grid.yaml", REPO)
+    syn = [v for v in spec.variants if v.startswith("synthetic_")]
+    assert syn == ["synthetic_100", "synthetic_300", "synthetic_all"]
+    run = grid.expand(spec, seeds=[1], variants=["synthetic_300"])[0]
+    assert "data.synthetic_max_scans=300" in grid.set_flags(spec, run, "/r", {"SYNTHETIC_LABELS": "/s.tsv"})
