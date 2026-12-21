@@ -347,3 +347,16 @@ def test_shipped_cnn_grid_has_synthetic_variants_that_need_the_variable():
     assert syn == ["synthetic_100", "synthetic_300", "synthetic_all"]
     run = grid.expand(spec, seeds=[1], variants=["synthetic_300"])[0]
     assert "data.synthetic_max_scans=300" in grid.set_flags(spec, run, "/r", {"SYNTHETIC_LABELS": "/s.tsv"})
+
+
+def test_shipped_resnet_grid_has_synthetic_variants_that_differ_from_lr_lower_only_in_the_data():
+    spec = grid.load_spec(REPO / "experiments" / "resnet3d_grid.yaml", REPO)
+    syn = [v for v in spec.variants if "synthetic" in v]
+    assert syn == ["lr_lower_synthetic_100", "lr_lower_synthetic_300", "lr_lower_synthetic_600"]
+    base = spec.variants["lr_lower"]
+    for v in syn:
+        extra = {k: val for k, val in spec.variants[v].items() if base.get(k) != val}
+        assert set(extra) == {"data.synthetic_label_file", "data.synthetic_max_scans"}
+    run = grid.expand(spec, seeds=[1], variants=["lr_lower_synthetic_300"])[0]
+    sets = grid.set_flags(spec, run, "/r", {"SYNTHETIC_LABELS": "/s.tsv"})
+    assert "data.synthetic_max_scans=300" in sets and "training.lr=3.0e-05" in sets
