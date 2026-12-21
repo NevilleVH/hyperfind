@@ -194,3 +194,16 @@ def test_trainers_pass_the_synthetic_cap_and_the_split_seed(tmp_path, monkeypatc
     assert len(calls) == 1
     assert (calls[0]["tsv"], calls[0]["max_scans"], calls[0]["seed"]) == ("synthetic.tsv", 7, 9)
     assert calls[0]["n_participants"] > 0
+
+
+def test_cnn_trains_end_to_end_with_mean_pooling(tmp_path):
+    import hyperfind.training.train_cnn as t
+    root, xl = _dataset(tmp_path)
+    t.main({"data": _data(root, xl),
+            "model": {"img_size": 32, "pretrained": False, "embed_dim": 16, "attention_hidden": 8,
+                      "aux_heads": True, "pooling": "mean"},
+            "loss": {"use_emd": False, "use_focal": True, "main_weight": 1.0, "aux_weight": 0.5},
+            "training": {"n_epochs": 1, "patience": 2, "amp": False},
+            "output": {"run_dir": str(tmp_path / "cnn_mean"), "cache_dir": str(tmp_path / "cnn_mean_cache")},
+            "device": "cpu", "seed": 1, "num_workers": 0})
+    assert (tmp_path / "cnn_mean" / "results.json").is_file()

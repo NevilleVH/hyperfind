@@ -378,6 +378,7 @@ def main(cfg: dict):
         dropout=model_cfg.get("dropout", 0.3),
         aux_heads=model_cfg.get("aux_heads", False),
         fusion_head=main_weight > 0,
+        pooling=model_cfg.get("pooling", "attention"),
     ).to(device)
     logger.info("Overall prediction: %s",
                 "fused head" if main_weight > 0 else "worst of per-orientation heads (fusion head off)")
