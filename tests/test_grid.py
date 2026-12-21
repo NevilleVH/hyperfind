@@ -344,6 +344,6 @@ def test_launch_takes_variables_and_records_them(tmp_path, capsys):
 def test_shipped_cnn_grid_has_synthetic_variants_that_need_the_variable():
     spec = grid.load_spec(REPO / "experiments" / "cnn_grid.yaml", REPO)
     syn = [v for v in spec.variants if v.startswith("synthetic_")]
-    assert syn == ["synthetic_100", "synthetic_300", "synthetic_all"]
+    assert syn == ["synthetic_100", "synthetic_300"]
     run = grid.expand(spec, seeds=[1], variants=["synthetic_300"])[0]
     assert "data.synthetic_max_scans=300" in grid.set_flags(spec, run, "/r", {"SYNTHETIC_LABELS": "/s.tsv"})

@@ -188,7 +188,7 @@ Synthetic rows are complete scans (axial, coronal and sagittal paths plus per-or
 
 Synthetic scans are added to the **training set only**, and only those whose *source participant* is in the training split are used: a synthetic scan is a corrupted copy of a real one, so using copies of validation or test children would leak. A configured `synthetic_label_file` that does not exist is an error, not a silent skip.
 
-`synthetic_max_scans` caps how many synthetic scans are used, to test how much synthetic data helps. The subset is drawn with `split_seed` from the rows that pass the leakage filter, so it is the same for every run of a grid. The `synthetic_100`, `synthetic_300` and `synthetic_all` variants of `experiments/cnn_grid.yaml` use it; they take the label file from `--var SYNTHETIC_LABELS=<path>` at launch.
+`synthetic_max_scans` caps how many synthetic scans are used, to test how much synthetic data helps. The subset is drawn with `split_seed` from the rows that pass the leakage filter, so it is the same for every run of a grid. The `synthetic_100` and `synthetic_300` variants of `experiments/cnn_grid.yaml` use it; they take the label file from `--var SYNTHETIC_LABELS=<path>` at launch.
 
 ## Running on HPC
 
