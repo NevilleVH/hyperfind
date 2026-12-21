@@ -36,15 +36,14 @@ variants:
   # Synthetic Poor scans added to the training set: does more Poor data help?  Needs
   #   --var SYNTHETIC_LABELS=<path to synthetic_labels.tsv from scripts/generate_synthetic.py>
   # Only scans whose source participant is in the training split are used, so val and test stay real.
-  # About 135 real Poor scans are in the training split, so these add roughly 0.7x, 2x and 14x as many.
+  # About 135 real Poor scans are in the training split (12% of it), so these raise the Poor share to about 19% and 31%.
+  # Using every synthetic scan (about 1,900) would make Poor about two thirds of the training set, so it is not in the grid.
   synthetic_100:
     data.synthetic_label_file: "${SYNTHETIC_LABELS}"
     data.synthetic_max_scans: 100
   synthetic_300:
     data.synthetic_label_file: "${SYNTHETIC_LABELS}"
     data.synthetic_max_scans: 300
-  synthetic_all:
-    data.synthetic_label_file: "${SYNTHETIC_LABELS}"
   # Loss ablations: which terms of Focal(class weights) + EMD matter?
   loss_focal_only:              # drop the ordinal (EMD) term
     loss.use_emd: false
