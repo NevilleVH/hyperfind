@@ -23,6 +23,10 @@ variants:
     model.freeze_backbone: true
   lr_low:
     training.lr: 3.0e-5
+  lr_lowest:                    # the ResNet's val AUC kept rising down to 3e-5 and flattened at 1e-5
+    training.lr: 1.0e-5
+  short_schedule:               # cosine runs over n_epochs (50); runs stop by epoch ~23 with the best epoch near 5,
+    training.n_epochs: 15       # so the LR has barely decayed when the model peaks
   # Early stopping rule: the default stops on val balanced accuracy, a noisy score
   stop_macro_auc:
     training.early_stop_metric: macro_auc
