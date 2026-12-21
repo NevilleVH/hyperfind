@@ -331,3 +331,56 @@ def test_max_scans_larger_than_available_keeps_everything_and_none_means_all(tmp
 def test_negative_max_scans_is_an_error(tmp_path):
     with pytest.raises(ValueError, match="max_scans"):
         load_synthetic_rows(_many_rows(tmp_path, 2), max_scans=-1)
+
+
+# ── per-plane copies and the FOV artefact ────────────────────────────────────
+
+def test_orientations_mapping_sets_copies_per_plane(dataset_dir, tmp_path):
+    out = tmp_path / "synth"
+    cfg = _cfg(dataset_dir, out)
+    cfg["corruption"]["orientations"] = {"axi": 0, "cor": 3, "sag": 1}
+    _load_script().main(cfg)
+    df = pd.read_csv(out / "synthetic_labels.tsv", sep="\t", dtype=str)
+    assert df["corrupted_orientation"].value_counts().to_dict() == {"cor": 8 * 3, "sag": 8}
+    assert set(df["corruption_kind"]) == {"motion"}
+
+
+@pytest.mark.parametrize("bad", [{"foot": 1}, {"cor": -1}, ["top"]])
+def test_invalid_orientations_are_rejected(dataset_dir, tmp_path, bad):
+    cfg = _cfg(dataset_dir, tmp_path / "synth")
+    cfg["corruption"]["orientations"] = bad
+    with pytest.raises(ValueError, match="orientations"):
+        _load_script().main(cfg)
+
+
+def test_fov_is_off_by_default_and_on_with_a_mapping(dataset_dir, tmp_path):
+    out = tmp_path / "synth"
+    _load_script().main(_cfg(dataset_dir, out / "a"))
+    assert set(pd.read_csv(out / "a" / "synthetic_labels.tsv", sep="\t")["corruption_kind"]) == {"motion"}
+
+    cfg = _cfg(dataset_dir, out / "b", fov={"orientations": {"cor": 2}})
+    cfg["corruption"]["orientations"] = {"axi": 1}
+    _load_script().main(cfg)
+    df = pd.read_csv(out / "b" / "synthetic_labels.tsv", sep="\t", dtype=str)
+    assert df.groupby(["corruption_kind", "corrupted_orientation"]).size().to_dict() == {
+        ("fov", "cor"): 8 * 2, ("motion", "axi"): 8}
+    assert df["scan_name"].is_unique
+    fov = df[df["corruption_kind"] == "fov"]
+    assert fov["fov_axis"].isin(["LR", "AP", "SI"]).all() and fov["fov_cut_fraction"].astype(float).between(0, 1).all()
+    assert fov["scan_name"].str.contains("synth-poor-fov-cor_").all()
+    rows = load_synthetic_rows(out / "b" / "synthetic_labels.tsv")             # the trainers' loader accepts them
+    assert len(rows) == 24 and set(rows["label"]) == {2}
+
+
+def test_fov_alone_with_empty_mapping_uses_defaults(dataset_dir, tmp_path):
+    out = tmp_path / "synth"
+    cfg = _cfg(dataset_dir, out, fov={})
+    cfg["corruption"]["orientations"] = []
+    _load_script().main(cfg)
+    df = pd.read_csv(out / "synthetic_labels.tsv", sep="\t")
+    assert set(df["corruption_kind"]) == {"fov"} and len(df) == 8 * 3
+
+
+def test_unknown_fov_setting_is_rejected(dataset_dir, tmp_path):
+    with pytest.raises(ValueError, match="Unknown fov"):
+        _load_script().main(_cfg(dataset_dir, tmp_path / "synth", fov={"cut": 0.1}))
