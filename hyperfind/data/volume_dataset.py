@@ -28,6 +28,8 @@ from hyperfind.data.swoop_dataset import IGNORE_LABEL
 
 logger = logging.getLogger(__name__)
 
+CACHE_DTYPES = frozenset({"float32", "float16"})
+
 # native thin (through-plane) axis of each plane's file
 _THIN_AXIS = {"axi": DEFAULT_SLICE_AXES["axial"],
               "cor": DEFAULT_SLICE_AXES["coronal"],
@@ -48,6 +50,10 @@ class VolumeDataset(Dataset):
         (H, W, D) every plane volume is resized to (trilinear).
     cache_dir : str | Path | None
         If set, cache pre-processed volumes as .npy files (one per scan and plane).
+    cache_dtype : "float32" | "float16"
+        Precision of the cached files.  float16 halves the disk use; the volumes are in [0, 1],
+        so the rounding is at most about 2.5e-4.  Values are rounded the same way on the first
+        read as on later ones, and float16 files carry an ``_f16`` suffix, so the two kinds never mix.
         Axial files keep the name they had before Model C used all planes.
     augment : bool | str
         Training-time augmentation level (``hyperfind.data.augment``): "none" / False, "basic" / True
@@ -68,6 +74,7 @@ class VolumeDataset(Dataset):
         df,
         target_shape: tuple[int, int, int] = (128, 128, 32),
         cache_dir: Optional[Path] = None,
+        cache_dtype: str = "float32",
         augment: bool | str = False,
     ):
         self.df          = df.reset_index(drop=True)
@@ -79,6 +86,9 @@ class VolumeDataset(Dataset):
             )
         self.target_shape = target_shape
         self.augmentation = resolve_level(augment)
+        if cache_dtype not in CACHE_DTYPES:
+            raise ValueError(f"cache_dtype must be one of {sorted(CACHE_DTYPES)}, got {cache_dtype!r}")
+        self.cache_dtype = cache_dtype
         self.cache_dir   = Path(cache_dir) if cache_dir else None
         if self.cache_dir:
             self.cache_dir.mkdir(parents=True, exist_ok=True)
@@ -106,14 +116,15 @@ class VolumeDataset(Dataset):
     def _cache_path(self, key: str, plane: str) -> Path:
         shape_tag = f"{'x'.join(str(s) for s in self.target_shape)}"
         stem = key if plane == "axi" else f"{key}_{plane}"
-        return self.cache_dir / f"{stem}_{shape_tag}.npy"
+        suffix = "_f16" if self.cache_dtype == "float16" else ""
+        return self.cache_dir / f"{stem}_{shape_tag}{suffix}.npy"
 
     def _load_volume(self, scan_path: str, key: str, plane: str) -> np.ndarray:
         """Load one plane, move its thin axis last, normalise, and resize to target_shape."""
         if self.cache_dir:
             cpath = self._cache_path(key, plane)
             if cpath.exists():
-                return np.load(cpath)
+                return np.load(cpath).astype(np.float32, copy=False)
 
         img = nib.load(scan_path)
         arr = img.get_fdata(dtype=np.float32)
@@ -133,8 +144,10 @@ class VolumeDataset(Dataset):
         if self.target_shape is not None:
             arr = self._resize(arr, self.target_shape)
 
+        if self.cache_dtype == "float16":
+            arr = arr.astype(np.float16).astype(np.float32)     # same values on every read, cached or not
         if self.cache_dir:
-            np.save(self._cache_path(key, plane), arr)
+            np.save(self._cache_path(key, plane), arr.astype(self.cache_dtype))
 
         return arr  # (H, W, D) float32
 
@@ -193,6 +206,7 @@ def make_volume_loader(
     target_shape: tuple[int, int, int] = (128, 128, 32),
     batch_size: int = 4,
     cache_dir: Optional[Path] = None,
+    cache_dtype: str = "float32",
     augment: bool | str = False,
     num_workers: int = 2,
     pin_memory: bool = True,
@@ -207,12 +221,13 @@ def make_volume_loader(
     target_shape : (H, W, D) each volume is resized to
     batch_size : scans per batch; each scan is three volumes, so keep this low
     cache_dir : optional .npy cache directory
+    cache_dtype : "float32" or "float16" (see VolumeDataset)
     augment : augmentation level (``hyperfind.data.augment``): False / "none", True / "basic" or "intensity"
     shuffle : default: shuffle when augmenting (training).  Pass it explicitly so that training with
               ``augment="none"`` still shuffles.
     """
     ds = VolumeDataset(df, target_shape=target_shape,
-                       cache_dir=cache_dir, augment=augment)
+                       cache_dir=cache_dir, cache_dtype=cache_dtype, augment=augment)
     if shuffle is None:
         shuffle = ds.augmentation != "none"
     return DataLoader(

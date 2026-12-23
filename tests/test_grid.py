@@ -116,6 +116,23 @@ def test_sbatch_command_sets_seed_and_run_dir_and_keeps_split_seed_out(tmp_path)
     assert not any(s.startswith("split_seed") for s in sets)
 
 
+def test_launch_deletes_checkpoints_unless_asked_to_keep_them(tmp_path):
+    spec = _load(tmp_path)
+    run = grid.expand(spec, seeds=[5], variants=["low"])[0]
+    assert "output.keep_checkpoint=false" in grid.set_flags(spec, run, "/r", keep_checkpoints=False)
+    assert not any(a.startswith("output.keep_checkpoint") for a in grid.set_flags(spec, run, "/r"))
+    text = grid.render_script(spec, grid.expand(spec), "/r", keep_checkpoints=False)
+    assert text.count("output.keep_checkpoint=false") == 6
+
+
+def test_cli_launch_discards_by_default_and_keeps_with_the_flag(tmp_path, capsys):
+    base = ["launch", str(_spec_file(tmp_path)), "--runs-root", str(tmp_path / "runs"), "--repo-root", str(REPO)]
+    grid.main(base)
+    assert "output.keep_checkpoint=false" in capsys.readouterr().out
+    grid.main(base + ["--keep-checkpoints"])
+    assert "keep_checkpoint" not in capsys.readouterr().out
+
+
 def test_rf_uses_its_own_script_without_a_model_argument(tmp_path):
     spec = _load(tmp_path, model="rf", variants={"shared": {"model.mode": "shared"}})
     cmd = grid.sbatch_command(spec, grid.expand(spec)[0], "/r")
