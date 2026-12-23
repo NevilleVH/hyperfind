@@ -21,6 +21,7 @@ import numpy as np
 import torch
 from torch.utils.data import DataLoader, Dataset
 
+from hyperfind.data.augment import augment_volume, resolve_level
 from hyperfind.data.plane_labels import PLANES, plane_labels
 from hyperfind.data.slice_dataset import DEFAULT_SLICE_AXES
 from hyperfind.data.swoop_dataset import IGNORE_LABEL
@@ -48,9 +49,10 @@ class VolumeDataset(Dataset):
     cache_dir : str | Path | None
         If set, cache pre-processed volumes as .npy files (one per scan and plane).
         Axial files keep the name they had before Model C used all planes.
-    augment : bool
-        If True, apply training-time augmentations (flips, rotations), drawn
-        independently for each plane.
+    augment : bool | str
+        Training-time augmentation level (``hyperfind.data.augment``): "none" / False, "basic" / True
+        (flips, a 90-degree rotation and an intensity shift) or "intensity" (basic plus gamma, contrast,
+        a bias field and a small rotation).  Drawn independently for each plane.
 
     Each item is a dict:
         volume        (3, 1, H, W, D) float32, planes in the order axi, cor, sag
@@ -66,7 +68,7 @@ class VolumeDataset(Dataset):
         df,
         target_shape: tuple[int, int, int] = (128, 128, 32),
         cache_dir: Optional[Path] = None,
-        augment: bool = False,
+        augment: bool | str = False,
     ):
         self.df          = df.reset_index(drop=True)
         absent = [f"{p}_path" for p in PLANES if f"{p}_path" not in self.df.columns]
@@ -76,7 +78,7 @@ class VolumeDataset(Dataset):
                 "Regenerate older synthetic label files with scripts/generate_synthetic.py."
             )
         self.target_shape = target_shape
-        self.augment     = augment
+        self.augmentation = resolve_level(augment)
         self.cache_dir   = Path(cache_dir) if cache_dir else None
         if self.cache_dir:
             self.cache_dir.mkdir(parents=True, exist_ok=True)
@@ -159,32 +161,6 @@ class VolumeDataset(Dataset):
         )
         return t.squeeze().numpy()
 
-    def _augment(self, arr: np.ndarray) -> np.ndarray:
-        """
-        Apply random geometric augmentations (training only).
-        All are applied in-place to the numpy array.
-        """
-        rng = np.random.default_rng()
-
-        # Random left-right flip (axis 0 = H)
-        if rng.random() < 0.5:
-            arr = np.flip(arr, axis=1).copy()
-
-        # Random anterior-posterior flip (axis 1 = W)
-        if rng.random() < 0.5:
-            arr = np.flip(arr, axis=0).copy()
-
-        # Random 90-degree in-plane rotation
-        k = rng.integers(0, 4)
-        if k > 0:
-            arr = np.rot90(arr, k=k, axes=(0, 1)).copy()
-
-        # Random intensity jitter (±5% of range)
-        jitter = rng.uniform(-0.05, 0.05)
-        arr    = np.clip(arr + jitter, 0.0, 1.0).astype(np.float32)
-
-        return arr
-
     def __getitem__(self, idx: int) -> dict:
         row  = self.df.iloc[idx]
         key  = self._row_key(row, self._row_path(row, "axi"))
@@ -195,8 +171,8 @@ class VolumeDataset(Dataset):
             path = self._row_path(row, plane)
             arr = self._load_volume(path, key, plane) if path else np.zeros(shape, np.float32)
             ok = path is not None and float(arr.max()) > float(arr.min())   # blank planes carry nothing
-            if self.augment and ok:
-                arr = self._augment(arr)
+            if ok and self.augmentation != "none":
+                arr = augment_volume(arr, self.augmentation)
             vols.append(torch.from_numpy(np.ascontiguousarray(arr, dtype=np.float32)).unsqueeze(0))
             valid.append(ok)
 
@@ -217,9 +193,10 @@ def make_volume_loader(
     target_shape: tuple[int, int, int] = (128, 128, 32),
     batch_size: int = 4,
     cache_dir: Optional[Path] = None,
-    augment: bool = False,
+    augment: bool | str = False,
     num_workers: int = 2,
     pin_memory: bool = True,
+    shuffle: Optional[bool] = None,
 ) -> DataLoader:
     """
     Factory for a 3D volume DataLoader.
@@ -230,14 +207,18 @@ def make_volume_loader(
     target_shape : (H, W, D) each volume is resized to
     batch_size : scans per batch; each scan is three volumes, so keep this low
     cache_dir : optional .npy cache directory
-    augment : enable training augmentations
+    augment : augmentation level (``hyperfind.data.augment``): False / "none", True / "basic" or "intensity"
+    shuffle : default: shuffle when augmenting (training).  Pass it explicitly so that training with
+              ``augment="none"`` still shuffles.
     """
     ds = VolumeDataset(df, target_shape=target_shape,
                        cache_dir=cache_dir, augment=augment)
+    if shuffle is None:
+        shuffle = ds.augmentation != "none"
     return DataLoader(
         ds,
         batch_size=batch_size,
-        shuffle=augment,     # shuffle only during training
+        shuffle=shuffle,
         num_workers=num_workers,
         pin_memory=pin_memory,
         persistent_workers=(num_workers > 0),

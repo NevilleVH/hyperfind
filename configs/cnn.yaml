@@ -24,6 +24,13 @@ data:
   synthetic_label_file: null          # e.g. data/synthetic_poor/synthetic_labels.tsv
   synthetic_max_scans: null           # use at most this many (random, fixed by split_seed); null = all
 
+  # Online augmentation of the training set (hyperfind/data/augment.py):
+  #   none       nothing
+  #   basic      random left-right flip of each orientation's slices
+  #   intensity  basic plus gamma, contrast, a smooth bias field and a rotation of up to 5 degrees / shrink of up to 10%
+  # It never adds noise or blur, or moves the head towards the edge, so a scan keeps its grade.
+  augmentation: none
+
   val_frac: 0.15
   test_frac: 0.15
 

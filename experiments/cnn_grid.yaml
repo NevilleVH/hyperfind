@@ -27,6 +27,11 @@ variants:
     model.backbone: resnet34
   backbone_mobilenet_v3:
     model.backbone: mobilenet_v3_large
+  # Online augmentation (the baseline uses none).  See hyperfind/data/augment.py.
+  augment_basic:                # random left-right flip of each orientation's slices
+    data.augmentation: basic
+  augment_intensity:            # flip, gamma, contrast, bias field, rotation up to 5 degrees and shrink up to 10%
+    data.augmentation: intensity
   mean_pooling:                 # every slice counts equally instead of learned attention
     model.pooling: mean
   no_pretraining:               # random initialisation, like the ResNet's no_pretraining
