@@ -205,6 +205,8 @@ Synthetic rows are complete scans (axial, coronal and sagittal paths plus per-or
 
 Synthetic scans are added to the **training set only**, and only those whose *source participant* is in the training split are used: a synthetic scan is a corrupted copy of a real one, so using copies of validation or test children would leak. A configured `synthetic_label_file` that does not exist is an error, not a silent skip.
 
+`synthetic_kinds` (`[motion]`, `[fov]` or both; default all) keeps only synthetic scans made by those corruptions, using the TSV's `corruption_kind` column (a TSV from before FOV truncation has none and counts as all motion). It is applied after the leakage filter and before `synthetic_max_scans`, and asking for a kind with no rows is an error. One v2 file can therefore test which corruption helps: `lr_lower_synthetic_fov_300` and `lr_lower_synthetic_motion_300` in `experiments/resnet3d_grid.yaml`.
+
 `synthetic_max_scans` caps how many synthetic scans are used, to test how much synthetic data helps. The subset is drawn with `split_seed` from the rows that pass the leakage filter, so it is the same for every run of a grid. The `synthetic_100` and `synthetic_300` variants of `experiments/cnn_grid.yaml` use it; they take the label file from `--var SYNTHETIC_LABELS=<path>` at launch.
 
 ## Running on HPC

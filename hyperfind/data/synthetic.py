@@ -32,6 +32,7 @@ from hyperfind.data.swoop_dataset import IGNORE_LABEL, RAW_TO_INT
 logger = logging.getLogger(__name__)
 
 REQUIRED_COLUMNS = ("scan_name", "participant_id", "qc_label", "axi_path")
+KINDS = ("motion", "fov")      # values of the TSV's ``corruption_kind`` column
 
 
 def load_synthetic_rows(
@@ -39,6 +40,7 @@ def load_synthetic_rows(
     train_participants: Optional[Iterable] = None,
     max_scans: Optional[int] = None,
     seed: int = 0,
+    kinds: Optional[Iterable[str]] = None,
 ) -> pd.DataFrame:
     """
     Read a synthetic-label TSV and return rows ready to append to the training set.
@@ -50,9 +52,14 @@ def load_synthetic_rows(
     train_participants : iterable | None
         Participant IDs in the training split.  Rows from any other participant
         are dropped (see module docstring).  Pass None to keep everything.
+    kinds : iterable of "motion" / "fov" | None
+        Keep only rows made by these corruptions (the TSV's ``corruption_kind`` column), applied
+        after the leakage filter and before ``max_scans``.  TSVs written before FOV truncation existed
+        have no such column; all their rows are motion.  Asking for a kind that leaves no rows is an
+        error, so a run cannot silently train without synthetic scans.  None keeps every kind.
     max_scans : int | None
         Keep at most this many synthetic scans, drawn at random (``seed``) from those that
-        remain after the leakage filter.  Lets one generated set serve a dose-response
+        remain after the leakage and kind filters.  Lets one generated set serve a dose-response
         comparison.  None keeps them all.
     seed : int
         Seed of that draw; use the split seed so every run of a comparison gets the same scans.
@@ -122,6 +129,23 @@ def load_synthetic_rows(
                 "(avoids leakage); keeping %d.", int((~keep).sum()), int(keep.sum()),
             )
         df = df[keep]
+
+    if kinds is not None:
+        kinds = [kinds] if isinstance(kinds, str) else list(kinds)
+        unknown = sorted(set(kinds) - set(KINDS))
+        if unknown or not kinds:
+            raise ValueError(f"synthetic kinds must be a non-empty subset of {KINDS}, got {kinds}")
+        if "corruption_kind" in df.columns:
+            have = df["corruption_kind"].str.strip().str.lower()
+        else:
+            have = pd.Series("motion", index=df.index)         # TSVs from before FOV truncation
+        logger.info("Synthetic scans by kind before filtering: %s", have.value_counts().to_dict())
+        df = df[have.isin(kinds)]
+        if df.empty:
+            raise ValueError(
+                f"synthetic_kinds={kinds} leaves no synthetic scans in {tsv_path} "
+                f"(after the leakage filter); available kinds: {sorted(have.unique())}."
+            )
 
     if max_scans is not None:
         if max_scans < 0:

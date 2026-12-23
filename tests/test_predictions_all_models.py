@@ -167,13 +167,13 @@ def test_trainers_pass_the_synthetic_cap_and_the_split_seed(tmp_path, monkeypatc
     root, xl = _dataset(tmp_path)
     calls = []
 
-    def spy(tsv, train_participants=None, max_scans=None, seed=0):
-        calls.append({"tsv": tsv, "max_scans": max_scans, "seed": seed,
+    def spy(tsv, train_participants=None, max_scans=None, seed=0, kinds=None):
+        calls.append({"tsv": tsv, "max_scans": max_scans, "seed": seed, "kinds": kinds,
                       "n_participants": len(list(train_participants))})
         return pd.DataFrame()
 
     monkeypatch.setattr(f"hyperfind.training.train_{trainer}.load_synthetic_rows", spy)
-    data = {"synthetic_label_file": "synthetic.tsv", "synthetic_max_scans": 7}
+    data = {"synthetic_label_file": "synthetic.tsv", "synthetic_max_scans": 7, "synthetic_kinds": ["fov"]}
     if trainer == "cnn":
         import hyperfind.training.train_cnn as t
         cfg_data = {**_data(root, xl), **data}
@@ -193,6 +193,7 @@ def test_trainers_pass_the_synthetic_cap_and_the_split_seed(tmp_path, monkeypatc
                 "output": {"run_dir": str(tmp_path / "r3_syn")}, "seed": 1, "split_seed": 9})
     assert len(calls) == 1
     assert (calls[0]["tsv"], calls[0]["max_scans"], calls[0]["seed"]) == ("synthetic.tsv", 7, 9)
+    assert calls[0]["kinds"] == ["fov"]
     assert calls[0]["n_participants"] > 0
 
 
