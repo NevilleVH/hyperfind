@@ -32,7 +32,8 @@ model:
   pretrained: true             # use ImageNet weights
   freeze_backbone: false       # fine-tune the whole network
   embed_dim: 512               # projection dim before classifier
-  attention_hidden: 128        # attention MLP hidden size
+  pooling: attention           # how the slices of one orientation are combined: attention | mean
+  attention_hidden: 128        # attention MLP hidden size (unused when pooling: mean)
   dropout: 0.3
   aux_heads: true              # per-orientation classifiers trained on quality_AXI/COR/SAG_T2
 

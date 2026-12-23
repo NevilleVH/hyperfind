@@ -89,3 +89,27 @@ class TestSiameseMILCNN:
         assert not torch.isnan(logits).any()
         for w in attn.values():
             assert not torch.isnan(w).any()
+
+
+class TestMeanPooling:
+    def test_mean_mil_is_the_plain_mean_with_uniform_weights(self):
+        from hyperfind.models.mil_attention import MeanMIL
+        H = torch.randn(7, 16)
+        emb, w = MeanMIL()(H)
+        assert torch.allclose(emb, H.mean(0)) and torch.allclose(w, torch.full((7,), 1 / 7))
+        assert sum(p.numel() for p in MeanMIL().parameters()) == 0
+
+    def test_model_pooling_switch(self):
+        from hyperfind.models.siamese_cnn import SiameseMILCNN
+        from hyperfind.models.mil_attention import AttentionMIL, MeanMIL
+        a = SiameseMILCNN(pretrained=False, embed_dim=16, attention_hidden=8)
+        m = SiameseMILCNN(pretrained=False, embed_dim=16, attention_hidden=8, pooling="mean")
+        assert isinstance(a.mil_axial, AttentionMIL) and isinstance(m.mil_coronal, MeanMIL)
+        x = torch.rand(3, 3, 32, 32)
+        _, attn = m.eval()(x, x, x)
+        assert torch.allclose(attn["sagittal"], torch.full((3,), 1 / 3))
+
+    def test_unknown_pooling_is_rejected(self):
+        from hyperfind.models.siamese_cnn import SiameseMILCNN
+        with pytest.raises(ValueError, match="pooling"):
+            SiameseMILCNN(pretrained=False, pooling="max")

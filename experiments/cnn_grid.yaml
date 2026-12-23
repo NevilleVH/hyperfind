@@ -19,6 +19,10 @@ variants:
   # Architecture / training
   no_fusion_head:               # overall grade = worst of the three orientation heads (matches the label rule)
     loss.main_weight: 0
+  mean_pooling:                 # every slice counts equally instead of learned attention
+    model.pooling: mean
+  no_pretraining:               # random initialisation, like the ResNet's no_pretraining
+    model.pretrained: false
   frozen_backbone:              # train the heads only
     model.freeze_backbone: true
   lr_low:

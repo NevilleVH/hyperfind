@@ -47,7 +47,7 @@ import torch
 import torch.nn as nn
 from torchvision.models import MobileNet_V2_Weights, mobilenet_v2
 
-from hyperfind.models.mil_attention import AttentionMIL
+from hyperfind.models.mil_attention import AttentionMIL, MeanMIL
 
 N_CLASSES = 3
 _BACKBONE_OUT_DIM = 1280   # MobileNetV2 final feature dim
@@ -68,6 +68,8 @@ class SiameseMILCNN(nn.Module):
         Projected embedding dim before the classifier head.
     attention_hidden : int
         Hidden dim of the attention MLP.
+    pooling : "attention" | "mean"
+        How the slices of one orientation are combined: learned attention weights, or a plain mean.
     dropout : float
         Dropout before the final classifier.
     aux_heads : bool
@@ -91,8 +93,11 @@ class SiameseMILCNN(nn.Module):
         dropout: float = 0.3,
         aux_heads: bool = False,
         fusion_head: bool = True,
+        pooling: str = "attention",
     ):
         super().__init__()
+        if pooling not in ("attention", "mean"):
+            raise ValueError(f"pooling must be 'attention' or 'mean', got {pooling!r}")
         if not fusion_head and not aux_heads:
             raise ValueError("fusion_head=False requires aux_heads=True")
         self.use_aux_heads = aux_heads
@@ -114,9 +119,12 @@ class SiameseMILCNN(nn.Module):
 
         # ── per-orientation attention MIL poolers (share architecture, not weights) ──
         # They don't share weights because each orientation may attend differently
-        self.mil_axial    = AttentionMIL(_BACKBONE_OUT_DIM, attention_hidden, dropout)
-        self.mil_coronal  = AttentionMIL(_BACKBONE_OUT_DIM, attention_hidden, dropout)
-        self.mil_sagittal = AttentionMIL(_BACKBONE_OUT_DIM, attention_hidden, dropout)
+        def make_pool():
+            return (AttentionMIL(_BACKBONE_OUT_DIM, attention_hidden, dropout) if pooling == "attention"
+                    else MeanMIL())
+        self.mil_axial    = make_pool()
+        self.mil_coronal  = make_pool()
+        self.mil_sagittal = make_pool()
 
         # ── fusion + classification head ──────────────────────────────────────
         fused_dim = _BACKBONE_OUT_DIM * 3   # concat of three orientation embeddings

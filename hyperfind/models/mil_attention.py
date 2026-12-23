@@ -68,3 +68,16 @@ class AttentionMIL(nn.Module):
         # Weighted sum: (1, embed_dim) → (embed_dim,)
         bag_embedding = (weights * H).sum(dim=0)
         return bag_embedding, weights.squeeze(1)
+
+
+class MeanMIL(nn.Module):
+    """
+    Mean pooling over the instances of a bag: every slice counts equally.
+
+    Same interface as ``AttentionMIL`` (so the two are interchangeable), but with no parameters; the returned
+    "attention" weights are uniform (1 / n_instances).  Used to test whether learned attention helps.
+    """
+
+    def forward(self, H: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        n = H.shape[0]
+        return H.mean(dim=0), H.new_full((n,), 1.0 / n)
