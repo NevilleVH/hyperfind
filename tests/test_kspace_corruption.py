@@ -163,3 +163,27 @@ def test_centre_of_kspace_is_preserved_keeps_overall_intensity():
 def test_non_3d_input_rejected():
     with pytest.raises(ValueError, match="3-D"):
         corrupt_volume(np.zeros((8, 8)), _cfg(), np.random.default_rng(0))
+
+
+# ── zero mask ─────────────────────────────────────────────────────────────────
+
+def _padded_volume():
+    vol = _volume()
+    vol[:, :6, :] = 0.0                      # zero-padded block, as in real exports
+    vol[:2, :, :] = 0.0
+    return vol
+
+
+def test_zero_regions_are_filled_by_default():
+    vol = _padded_volume()
+    out = corrupt_volume(vol, _cfg(seed=1), np.random.default_rng(1))
+    assert (out[vol == 0] > 0).any()
+
+
+def test_restore_zero_mask_keeps_exact_zeros_and_changes_the_rest():
+    vol = _padded_volume()
+    plain = corrupt_volume(vol, _cfg(seed=1), np.random.default_rng(1))
+    kept = corrupt_volume(vol, _cfg(seed=1, restore_zero_mask=True), np.random.default_rng(1))
+    assert (kept[vol == 0] == 0).all()
+    assert np.array_equal(kept[vol != 0], plain[vol != 0])   # only the zero voxels differ
+    assert not np.allclose(kept, vol)                        # still corrupted

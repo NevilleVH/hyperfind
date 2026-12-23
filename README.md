@@ -198,6 +198,7 @@ data:
 
 **Matching the real Poor scans.** Raters record why a plane was graded bad (`artefact_type` in the label files). Among the 193 Poor scans, motion is the commonest reason (and is coronal in 63% of cases), then a field of view that cuts off part of the head, then banding. Two settings follow from that:
 
+- `corruption.restore_zero_mask: true` sets voxels that are exactly 0 in the source back to exactly 0 after the k-space round trip. Real exports have a large share of exactly-zero background (about a third to 40% of background voxels in the training split), and the round trip fills it with small values, which tells synthetic scans from real ones regardless of the artefact. It is off by default so existing synthetic sets stay reproducible.
 - `corruption.orientations` can be a mapping to the number of copies per Good scan, e.g. `{axi: 1, cor: 3, sag: 1}`, to weight the planes.
 - `fov` (off by default) adds a second artefact: the volume content is shifted along one anatomical direction (left-right, front-back or head-to-foot, read from the NIfTI affine) until 5-25% of the head's extent has left the volume, and the space left is filled with zeros. Switch it on with `--set "fov={}"`, or give `orientations`, `cut_fraction`, `axes` and `n_synthetic`. Each TSV row records `corruption_kind` (`motion` or `fov`), and FOV rows also `fov_axis` and `fov_cut_fraction`.
 

@@ -76,6 +76,13 @@ class CorruptionConfig:
         part-way through the acquisition; the state changes within the block.
     drift_max_phase_rad : float
         intra_scan only: phase accumulated at the end of the drifting block.
+    restore_zero_mask : bool
+        Set every voxel that is exactly 0 in the source volume back to exactly 0
+        after corruption.  Real exports have a large share of exactly-zero
+        background (zero-padded regions); the Fourier round trip fills these
+        with small non-zero values, which separates synthetic from real scans
+        regardless of the artefact.  Default False so existing synthetic sets
+        stay reproducible.
     n_synthetic : int
         Corrupted volumes per source volume.
     seed : int | None
@@ -89,6 +96,7 @@ class CorruptionConfig:
     max_rotation_deg:     float          = 5.0
     line_order:           LineOrder      = "random"
     drift_max_phase_rad:  float          = 1.5
+    restore_zero_mask:    bool           = False
     n_synthetic:          int            = 1
     seed:                 int | None     = None
 
@@ -246,7 +254,10 @@ def corrupt_volume(
         out = _corrupt_intershot(out, pe, slice_axis, zooms, cfg, rng)
     if cfg.corruption_type in ("intra_scan", "both"):
         out = _corrupt_intrascan(out, pe, cfg, rng)
-    return np.clip(out, 0, None)
+    out = np.clip(out, 0, None)
+    if cfg.restore_zero_mask:
+        out[arr == 0] = 0.0
+    return out
 
 
 # ── main generation function ──────────────────────────────────────────────────
