@@ -70,6 +70,7 @@ training:
 
 output:
   run_dir: ${HYPERFIND_WORKDIR:-.}/runs/cnn_baseline
+  keep_checkpoint: true     # false deletes best_model.pt after results and predictions are written (grid launches do this)
   cache_dir: ${HYPERFIND_WORKDIR:-.}/runs/cnn_baseline/vol_cache   # normalised volumes cached here
 
 seed: 42          # this run's randomness (initialisation, data order, dropout); vary to measure run-to-run noise

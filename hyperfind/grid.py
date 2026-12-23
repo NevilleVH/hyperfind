@@ -212,21 +212,27 @@ def expand_variables(value: Any, variables: Mapping[str, str] | None) -> Any:
     return value
 
 
-def set_flags(spec: Spec, run: Run, runs_root, variables: Mapping[str, str] | None = None) -> list:
-    """The ``--set`` arguments for one run: its variant's overrides, then the seed and run directory."""
-    items = {**expand_variables(dict(run.overrides), variables), "seed": run.seed,
+def set_flags(spec: Spec, run: Run, runs_root, variables: Mapping[str, str] | None = None,
+              keep_checkpoints: bool = True) -> list:
+    """
+    The ``--set`` arguments for one run: its variant's overrides, then the seed and run directory.
+    With ``keep_checkpoints`` false the run also deletes its ``best_model.pt`` when it has finished
+    (a variant can still set ``output.keep_checkpoint`` itself).
+    """
+    items = {**({} if keep_checkpoints else {"output.keep_checkpoint": False}),
+             **expand_variables(dict(run.overrides), variables), "seed": run.seed,
              "output.run_dir": str(run_dir(runs_root, spec, run))}
     return [arg for k, v in items.items() for arg in ("--set", f"{k}={yaml_scalar(v)}")]
 
 
 def sbatch_command(spec: Spec, run: Run, runs_root, sbatch_args: Sequence[str] = (),
-                   variables: Mapping[str, str] | None = None) -> list:
+                   variables: Mapping[str, str] | None = None, keep_checkpoints: bool = True) -> list:
     script, takes_model = SLURM_SCRIPTS[spec.model]
     extra = list(sbatch_args)
     if not any(a.startswith("--mail-type") for a in extra):
         extra.append("--mail-type=FAIL")           # one mail per failure, not three per run
     return ["sbatch", "--parsable", *extra, f"--job-name={spec.name}_{run.name}", script,
-            *([spec.model] if takes_model else []), *set_flags(spec, run, runs_root, variables)]
+            *([spec.model] if takes_model else []), *set_flags(spec, run, runs_root, variables, keep_checkpoints)]
 
 
 def _git(repo_root, *args) -> str | None:
@@ -259,7 +265,7 @@ def _spec_copy(spec: Spec, exp_dir) -> list:
 
 def render_script(spec: Spec, runs: Sequence[Run], runs_root, sbatch_args: Sequence[str] = (),
                   skip_existing: bool = False, commit: str = "unknown",
-                  variables: Mapping[str, str] | None = None) -> str:
+                  variables: Mapping[str, str] | None = None, keep_checkpoints: bool = True) -> str:
     q = shlex.quote
     exp_dir = Path(runs_root) / spec.name
     slurm_script = SLURM_SCRIPTS[spec.model][0]
@@ -281,7 +287,7 @@ def render_script(spec: Spec, runs: Sequence[Run], runs_root, sbatch_args: Seque
         "",
     ]
     for run in runs:
-        cmd = shlex.join(sbatch_command(spec, run, runs_root, sbatch_args, variables))
+        cmd = shlex.join(sbatch_command(spec, run, runs_root, sbatch_args, variables, keep_checkpoints))
         record = (f"""printf '%s\\t%s\\t%s\\t%s\\n' {q(run.name)} "$jid" {q(spec.sha256)} {q(commit)} """
                   f'>> "$MANIFEST"')
         body = [f"jid=$({cmd})", record, f'echo "{run.name} -> job $jid"']
@@ -412,6 +418,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     pl.add_argument("--skip-existing", action="store_true", help="skip runs that already have a results.json")
     pl.add_argument("--var", action="append", default=[], metavar="NAME=VALUE",
                     help="value for ${NAME} in the spec's overrides (repeatable)")
+    pl.add_argument("--keep-checkpoints", action="store_true",
+                    help="keep each run's best_model.pt (default: delete it once the run's results and predictions are written)")
     pl.add_argument("--out", help="write the script here instead of stdout")
     pl.add_argument("--submit", action="store_true", help="run the script now (needs sbatch on this machine)")
 
@@ -449,7 +457,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             variables[name] = value
         try:
             script = render_script(spec, runs, args.runs_root, sbatch_args, args.skip_existing,
-                                   provenance(args.repo_root), variables)
+                                   provenance(args.repo_root), variables, args.keep_checkpoints)
         except SpecError as e:
             ap.error(str(e))
         if args.submit:

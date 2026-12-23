@@ -55,6 +55,7 @@ from hyperfind.data.slice_dataset import SliceBagDataset, make_loader
 from hyperfind.models.siamese_cnn import SiameseMILCNN
 from hyperfind.training.losses import HyperfindLoss
 from hyperfind.training.early_stopping import from_config as early_stopper_from_config
+from hyperfind.utils.checkpoints import finish_checkpoint
 from hyperfind.utils.config import add_config_args, load_config, save_resolved_config
 from hyperfind.utils.device import resolve_device
 from hyperfind.utils.seeding import get_seed, get_split_seed, set_seed
@@ -498,6 +499,7 @@ def main(cfg: dict):
         json.dump(results, f, indent=2)
 
     writer.close()
+    finish_checkpoint(best_ckpt, cfg.get("output", {}).get("keep_checkpoint", True))
     logger.info("Done. TensorBoard: tensorboard --logdir %s", run_dir / "tb")
 
 

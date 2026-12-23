@@ -51,6 +51,7 @@ from hyperfind.evaluation.predictions import export_predictions, softmax
 from hyperfind.data.swoop_dataset import IGNORE_LABEL, SwoopDataset
 from hyperfind.data.synthetic import load_synthetic_rows
 from hyperfind.data.volume_dataset import make_volume_loader
+from hyperfind.utils.checkpoints import finish_checkpoint
 from hyperfind.models.resnet3d import HyperfindResNet3D
 from hyperfind.training.losses import HyperfindLoss
 from hyperfind.training.early_stopping import from_config as early_stopper_from_config
@@ -257,21 +258,22 @@ def main(cfg: dict):
 
     target_shape = tuple(cfg["model"].get("target_shape", [128, 128, 32]))
     cache_dir    = cfg["data"].get("cache_dir")
+    cache_dtype  = cfg["data"].get("cache_dtype", "float32")
     num_workers  = cfg["data"].get("num_workers", 2)
     batch_size   = cfg["model"].get("batch_size", 4)
 
     logger.info("Training augmentation: %s", augmentation)
     train_loader = make_volume_loader(
         train_df, target_shape=target_shape, batch_size=batch_size,
-        cache_dir=cache_dir, augment=augmentation, shuffle=True, num_workers=num_workers,
+        cache_dir=cache_dir, cache_dtype=cache_dtype, augment=augmentation, shuffle=True, num_workers=num_workers,
     )
     val_loader = make_volume_loader(
         val_df, target_shape=target_shape, batch_size=batch_size,
-        cache_dir=cache_dir, augment=False, num_workers=num_workers,
+        cache_dir=cache_dir, cache_dtype=cache_dtype, augment=False, num_workers=num_workers,
     )
     test_loader = make_volume_loader(
         test_df, target_shape=target_shape, batch_size=batch_size,
-        cache_dir=cache_dir, augment=False, num_workers=num_workers,
+        cache_dir=cache_dir, cache_dtype=cache_dtype, augment=False, num_workers=num_workers,
     )
 
     # ── Model ─────────────────────────────────────────────────────────────────
@@ -390,7 +392,8 @@ def main(cfg: dict):
         json.dump(results, f, indent=2)
 
     writer.close()
-    logger.info("Done. Best checkpoint: %s", best_ckpt_path)
+    finish_checkpoint(best_ckpt_path, cfg.get("output", {}).get("keep_checkpoint", True))
+    logger.info("Done.")
 
 
 if __name__ == "__main__":

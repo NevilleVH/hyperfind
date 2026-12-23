@@ -36,6 +36,9 @@ data:
 
   # Pre-process and cache volumes as .npy for faster subsequent epochs
   cache_dir: ${HYPERFIND_WORKDIR:-.}/runs/resnet3d/volume_cache_128x128x32
+  # float16 halves the cache (volumes are in [0, 1]; rounding <= 2.5e-4); files get an _f16 suffix, so an
+  # existing float32 cache is not reused: delete it once the new one is built.  float32 = exact, 2x the disk.
+  cache_dtype: float16
 
   # DataLoader workers (0 = main process only; safer in containers)
   num_workers: 2
@@ -98,6 +101,7 @@ training:
 
 output:
   run_dir: ${HYPERFIND_WORKDIR:-.}/runs/resnet3d/run_01
+  keep_checkpoint: true     # false deletes best_model.pt after results and predictions are written (grid launches do this)
 
 seed: 42          # this run's randomness (initialisation, data order, dropout); vary to measure run-to-run noise
 split_seed: 42    # which participants go to train / val / test; keep fixed when comparing runs

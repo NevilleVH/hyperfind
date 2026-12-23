@@ -144,6 +144,19 @@ def test_train_resnet3d_end_to_end(tmp_path, mode):
     assert len(list((tmp_path / "cache").glob("*_16x16x4.npy"))) == 14 * 3     # one per scan and plane
 
 
+def test_resnet3d_can_discard_its_checkpoint_and_use_a_float16_cache(tmp_path):
+    from hyperfind.training.train_resnet3d import main
+    root, xl = _dataset(tmp_path)
+    cfg = _cfg(tmp_path, "channel", root, xl)
+    cfg["output"]["keep_checkpoint"] = False
+    cfg["data"]["cache_dtype"] = "float16"
+    main(cfg)
+    run = tmp_path / "run_channel"
+    assert (run / "results.json").is_file() and (run / "predictions_val.csv").is_file()
+    assert not (run / "best_model.pt").exists()
+    assert len(list((tmp_path / "cache").glob("*_16x16x4_f16.npy"))) == 14 * 3
+
+
 def test_unknown_plane_embedding_in_config_is_rejected(tmp_path):
     from hyperfind.training.train_resnet3d import main
     root, xl = _dataset(tmp_path, 8)

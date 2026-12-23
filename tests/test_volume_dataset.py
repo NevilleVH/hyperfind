@@ -117,3 +117,35 @@ def test_a_row_missing_one_path_gets_an_invalid_plane(tmp_path):
     item = VolumeDataset(pd.DataFrame([row]), target_shape=(8, 8, 4))[0]
     assert item["valid"].tolist() == [True, True, False]
     assert item["plane_labels"].tolist() == [0, 2, IGNORE_LABEL]
+
+
+# ── cache precision ───────────────────────────────────────────────────────────
+
+def _cache_files(d):
+    return sorted(p.name for p in d.glob("*.npy"))
+
+
+def test_float16_cache_is_smaller_tagged_and_gives_identical_values_on_every_read(tmp_path):
+    df = pd.DataFrame([_row(tmp_path, "a", 0, seed=1)])
+    c32, c16 = tmp_path / "c32", tmp_path / "c16"
+    first = VolumeDataset(df, target_shape=(8, 8, 4), cache_dir=c16, cache_dtype="float16")[0]["volume"]
+    again = VolumeDataset(df, target_shape=(8, 8, 4), cache_dir=c16, cache_dtype="float16")[0]["volume"]
+    exact = VolumeDataset(df, target_shape=(8, 8, 4), cache_dir=c32)[0]["volume"]
+    assert first.dtype == torch.float32 and torch.equal(first, again)       # same on the first read and from the cache
+    assert torch.allclose(first, exact, atol=3e-4)                          # [0, 1] values: float16 rounding only
+    assert all(n.endswith("_f16.npy") for n in _cache_files(c16)) and len(_cache_files(c16)) == 3
+    assert not any("_f16" in n for n in _cache_files(c32))
+    f16, f32 = c16 / _cache_files(c16)[0], c32 / _cache_files(c32)[0]
+    assert np.load(f16).dtype == np.float16 and f16.stat().st_size < f32.stat().st_size
+
+
+def test_float16_and_float32_caches_do_not_mix_in_one_directory(tmp_path):
+    df = pd.DataFrame([_row(tmp_path, "a", 0, seed=1)])
+    VolumeDataset(df, target_shape=(8, 8, 4), cache_dir=tmp_path / "c")[0]
+    VolumeDataset(df, target_shape=(8, 8, 4), cache_dir=tmp_path / "c", cache_dtype="float16")[0]
+    assert len(_cache_files(tmp_path / "c")) == 6
+
+
+def test_unknown_cache_dtype_is_rejected(tmp_path):
+    with pytest.raises(ValueError, match="cache_dtype"):
+        VolumeDataset(pd.DataFrame([_row(tmp_path, "a", 0)]), target_shape=(8, 8, 4), cache_dtype="float64")
