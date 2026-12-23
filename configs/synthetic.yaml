@@ -53,6 +53,12 @@ corruption:
   max_shift_mm: 6.0
   max_rotation_deg: 5.0
 
+  # How the moved copies are resampled: linear (default, the original), cubic, or fourier.
+  # linear smooths the copy and cuts its noise to ~50-65% for sub-voxel moves, so the corrupted lines are
+  # quieter than the rest of the image; fourier shifts by an exact phase ramp and keeps the noise. Use
+  # fourier (with restore_zero_mask) for new sets; linear only reproduces older ones.
+  interpolation: linear
+
   # Put voxels that are exactly 0 in the source back to exactly 0 after corruption.
   # Real scans have large exactly-zero background regions that the k-space round
   # trip fills with small values; without this, that difference identifies the

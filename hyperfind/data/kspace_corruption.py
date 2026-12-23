@@ -48,6 +48,7 @@ logger = logging.getLogger(__name__)
 
 CorruptionType = Literal["inter_shot", "intra_scan", "both"]
 LineOrder = Literal["random", "sequential"]
+Interpolation = Literal["linear", "cubic", "fourier"]
 
 
 @dataclass
@@ -80,6 +81,13 @@ class CorruptionConfig:
         part-way through the acquisition; the state changes within the block.
     drift_max_phase_rad : float
         intra_scan only: phase accumulated at the end of the drifting block.
+    interpolation : "linear" | "cubic" | "fourier"
+        How the moved copies are resampled.  "linear" (the original behaviour, and the default so
+        existing synthetic sets reproduce) averages neighbouring voxels at fractional positions, which
+        smooths the copy and cuts its noise to 50-65% for sub-voxel shifts; the corrupted lines then carry
+        less noise than the rest of the image, which is easy to detect and not what real motion does (noise
+        is added at acquisition and does not move).  "cubic" does rotation and shift in one cubic-spline
+        pass.  "fourier" shifts by an exact phase ramp (noise preserved) and rotates with one cubic pass.
     restore_zero_mask : bool
         Set every voxel that is exactly 0 in the source volume back to exactly 0
         after corruption.  Real exports have a large share of exactly-zero
@@ -100,6 +108,7 @@ class CorruptionConfig:
     max_rotation_deg:     float          = 5.0
     line_order:           LineOrder      = "random"
     drift_max_phase_rad:  float          = 1.5
+    interpolation:        Interpolation  = "linear"
     restore_zero_mask:    bool           = False
     n_synthetic:          int            = 1
     seed:                 int | None     = None
@@ -109,6 +118,8 @@ class CorruptionConfig:
             raise ValueError(f"unknown corruption_type {self.corruption_type!r}")
         if self.line_order not in ("random", "sequential"):
             raise ValueError(f"unknown line_order {self.line_order!r}")
+        if self.interpolation not in ("linear", "cubic", "fourier"):
+            raise ValueError(f"unknown interpolation {self.interpolation!r}")
         self.corruption_fraction = _scalar_or_range(self.corruption_fraction, "corruption_fraction", 0.0, 1.0, True)
         self.centre_fraction = _scalar_or_range(self.centre_fraction, "centre_fraction", 0.0, 0.5, False)
         if self.n_motion_states < 1:
@@ -168,17 +179,50 @@ def _moved_copy(
     max_shift_mm: float,
     max_rotation_deg: float,
     rng: np.random.Generator,
+    interpolation: str = "linear",
 ) -> np.ndarray:
     """A rigidly moved copy of ``arr``: in-plane rotation + in-plane translation (zero fill)."""
     a, b = [ax for ax in range(3) if ax != slice_axis]
-    moved = ndimage.rotate(
-        arr, _signed_magnitude(rng, max_rotation_deg), axes=(a, b),
-        reshape=False, order=1, mode="constant", cval=0.0,
-    )
+    angle = _signed_magnitude(rng, max_rotation_deg)
     shift = [0.0, 0.0, 0.0]
     for ax in (a, b):
         shift[ax] = _signed_magnitude(rng, max_shift_mm) / float(zooms[ax])
-    return ndimage.shift(moved, shift, order=1, mode="constant", cval=0.0)
+
+    if interpolation == "linear":                      # the original behaviour: two linear passes
+        moved = ndimage.rotate(arr, angle, axes=(a, b), reshape=False, order=1, mode="constant", cval=0.0)
+        return ndimage.shift(moved, shift, order=1, mode="constant", cval=0.0)
+    if interpolation == "cubic":                       # rotation and shift in a single cubic pass
+        return _rigid_resample(arr, a, b, angle, shift)
+    # "fourier": one cubic pass for the rotation (skipped when there is none), then an exact shift
+    rotated = _rigid_resample(arr, a, b, angle, [0.0, 0.0, 0.0]) if angle != 0.0 else arr
+    return _fourier_shift(rotated, shift)
+
+
+def _rigid_resample(arr: np.ndarray, a: int, b: int, angle_deg: float, shift) -> np.ndarray:
+    """Rotate by ``angle_deg`` in the (a, b) plane about the array centre, then shift (voxels); cubic, zero fill."""
+    t = -math.radians(angle_deg)                    # same sense as ndimage.rotate
+    rot = np.eye(3)
+    rot[a, a], rot[a, b], rot[b, a], rot[b, b] = math.cos(t), -math.sin(t), math.sin(t), math.cos(t)
+    centre = (np.array(arr.shape) - 1) / 2.0
+    # output(o) = input(rot @ (o - centre - shift) + centre)
+    offset = centre - rot @ (centre + np.asarray(shift, float))
+    return ndimage.affine_transform(arr, rot, offset=offset, order=3, mode="constant", cval=0.0)
+
+
+def _fourier_shift(arr: np.ndarray, shift) -> np.ndarray:
+    """Translate by ``shift`` voxels with a phase ramp (exact for band-limited data, so the noise is kept).
+
+    The volume is zero-padded first so that content shifted past an edge is lost, as with zero fill,
+    and does not wrap round to the other side.
+    """
+    shift = np.asarray(shift, float)
+    if not shift.any():
+        return arr
+    pad = [(int(math.ceil(abs(s))) + 2,) * 2 if s else (0, 0) for s in shift]
+    padded = np.pad(arr, pad)
+    moved = np.real(np.fft.ifftn(ndimage.fourier_shift(np.fft.fftn(padded), shift)))
+    crop = tuple(slice(p[0], p[0] + n) for p, n in zip(pad, arr.shape))
+    return moved[crop]
 
 
 def _line_states(n_lines: int, cfg: CorruptionConfig, rng: np.random.Generator) -> np.ndarray:
@@ -224,7 +268,7 @@ def _corrupt_intershot(
         if lines.size == 0:
             continue
         moved = _moved_copy(arr.astype(np.float64), slice_axis, zooms,
-                            cfg.max_shift_mm, cfg.max_rotation_deg, rng)
+                            cfg.max_shift_mm, cfg.max_rotation_deg, rng, cfg.interpolation)
         k_moved = np.fft.fftshift(np.fft.fftn(moved))
         sel = [slice(None)] * 3
         sel[pe_axis] = lines

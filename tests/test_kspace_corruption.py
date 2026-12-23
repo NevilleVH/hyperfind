@@ -246,3 +246,75 @@ def test_a_ranged_run_is_reproducible_from_its_seed():
     a = corrupt_volume(vol, cfg, np.random.default_rng(5))
     b = corrupt_volume(vol, cfg, np.random.default_rng(5))
     assert np.array_equal(a, b)
+
+
+# ── interpolation of the moved copies ─────────────────────────────────────────
+
+def _noise_volume(seed=0):
+    return np.random.default_rng(seed).normal(0, 1, (64, 64, 8))
+
+
+def _inner_std(x):
+    return float(x[8:-8, 8:-8].std())
+
+
+def test_default_interpolation_is_the_original_two_pass_linear():
+    from scipy import ndimage
+    vol = _volume().astype(np.float64)
+    got = _moved_copy(vol, 2, (1.0, 1.0, 5.0), 3.0, 4.0, np.random.default_rng(7))
+    rng = np.random.default_rng(7)
+    angle = rng.choice([-1.0, 1.0]) * rng.uniform(0.5, 1.0) * 4.0
+    shift = [0.0, 0.0, 0.0]
+    for ax in (0, 1):
+        shift[ax] = rng.choice([-1.0, 1.0]) * rng.uniform(0.5, 1.0) * 3.0
+    want = ndimage.shift(ndimage.rotate(vol, angle, axes=(0, 1), reshape=False, order=1, mode="constant"),
+                         shift, order=1, mode="constant")
+    assert np.array_equal(got, want)
+    assert np.array_equal(got, _moved_copy(vol, 2, (1.0, 1.0, 5.0), 3.0, 4.0, np.random.default_rng(7), "linear"))
+
+
+def test_fourier_shift_is_exact_for_whole_voxels_and_drops_what_leaves_the_volume():
+    from hyperfind.data.kspace_corruption import _fourier_shift
+    vol = _noise_volume()
+    out = _fourier_shift(vol, [3.0, -2.0, 0.0])
+    assert np.allclose(out[3:, :-2], vol[:-3, 2:], atol=1e-9)       # moved, nothing wrapped round
+    assert np.allclose(out[:3], 0, atol=1e-9) and np.allclose(out[:, -2:], 0, atol=1e-9)
+    assert np.array_equal(_fourier_shift(vol, [0, 0, 0]), vol)
+
+
+def test_interpolation_modes_keep_more_of_the_noise_in_the_order_linear_cubic_fourier():
+    vol = _noise_volume()
+    ratios = {}
+    for mode in ("linear", "cubic", "fourier"):
+        # fixed small movement: same draw every time because the rng is re-seeded
+        moved = _moved_copy(vol, 2, (1.0, 1.0, 5.0), 0.5, 0.3, np.random.default_rng(3), mode)
+        ratios[mode] = _inner_std(moved) / _inner_std(vol)
+    assert ratios["linear"] + 0.1 < ratios["cubic"] < ratios["fourier"]
+    assert ratios["linear"] < 0.75 and ratios["fourier"] > 0.93      # the rotation still costs a little (one cubic pass)
+
+
+def test_fourier_translation_only_keeps_the_noise():
+    from hyperfind.data.kspace_corruption import _fourier_shift
+    vol = _noise_volume()
+    assert _inner_std(_fourier_shift(vol, [0.4, -0.3, 0.0])) / _inner_std(vol) > 0.98
+
+
+@pytest.mark.parametrize("mode", ["linear", "cubic", "fourier"])
+def test_every_interpolation_gives_a_finite_corrupted_volume_with_the_same_shape(mode):
+    vol = _volume()
+    out = corrupt_volume(vol, _cfg(seed=2, interpolation=mode), np.random.default_rng(2))
+    assert out.shape == vol.shape and np.isfinite(out).all() and (out >= 0).all()
+    assert np.abs(out - vol).mean() > 0
+
+
+def test_cubic_rotation_matches_scipy_rotate():
+    from scipy import ndimage
+    from hyperfind.data.kspace_corruption import _rigid_resample
+    vol = ndimage.gaussian_filter(np.pad(np.ones((16, 20, 4)), 12), 2)
+    want = ndimage.rotate(vol, 7.0, axes=(0, 1), reshape=False, order=3, mode="constant")
+    assert np.allclose(_rigid_resample(vol, 0, 1, 7.0, [0, 0, 0]), want, atol=1e-9)
+
+
+def test_unknown_interpolation_is_rejected():
+    with pytest.raises(ValueError, match="interpolation"):
+        _cfg(interpolation="nearest")
