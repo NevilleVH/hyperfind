@@ -31,6 +31,7 @@ data:
   #   intensity  basic plus gamma, contrast, a smooth bias field and a rotation of up to 5 degrees / shrink of up to 10%
   # It never adds noise or blur, or moves the head towards the edge, so a scan keeps its grade.
   augmentation: none
+  slice_range: null                  # [low, high]: keep only that fraction of each orientation's slices, e.g. [0.2, 0.8]; null = all
 
   val_frac: 0.15
   test_frac: 0.15

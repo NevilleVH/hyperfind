@@ -162,6 +162,10 @@ python -m hyperfind.training.train_resnet3d --config configs/resnet3d.yaml confi
 - Model B backpropagates through every slice of a scan at once, so memory use is dominated by `model.img_size`; the local overlay uses 112 px instead of 224. Model C runs three volumes per scan, so `model.batch_size` counts scans (default 2); it can be shrunk with `--set model.target_shape=[64,64,16] --set model.batch_size=1`.
 - Model C puts each plane's thin axis last before resizing and weights its loss by each plane's own class frequencies, so the class balance is the same in every plane. A blank plane is skipped and its label ignored. Overall validation balanced accuracy (worst of the planes) drives early stopping unless `training.early_stop_metric` says otherwise, and per-plane balanced accuracy is logged. `film` is a planned `plane_embedding` option and is not implemented yet.
 
+### Slice range (Model B)
+
+`data.slice_range: [low, high]` keeps only that fraction of each orientation's slices along its through-plane axis (`[0.2, 0.8]` is the central 60 %); the default keeps all. The crop happens after the volume cache, so cached volumes are shared with full-volume runs, and at least one slice is always kept. `slice_central_60` and `slice_central_80` (`experiments/cnn_grid.yaml`) compare it with the full bag.
+
 ### Online augmentation
 
 `data.augmentation` (Models B and C, training set only) picks how training images are varied on the fly:

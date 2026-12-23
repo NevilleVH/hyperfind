@@ -262,3 +262,31 @@ def test_scans_without_orientation_labels_are_skipped_without_fusion_head(swoop)
                     torch.optim.AdamW(m.parameters()), torch.device("cpu"),
                     aux_criteria=_criteria(), aux_weight=1.0, main_weight=0.0)
     assert len(res["labels"]) == 0
+
+
+# ── slice range ───────────────────────────────────────────────────────────────
+
+def test_slice_range_keeps_central_slices(swoop, tmp_path):
+    full = SliceBagDataset(swoop, img_size=16, cache_dir=tmp_path / "c")[0]
+    cut = SliceBagDataset(swoop, img_size=16, cache_dir=tmp_path / "c", slice_range=(0.2, 0.8))[0]
+    # slices floor(0.2 n) .. ceil(0.8 n): [1:5] of 6, [1:6] of 7, [1:4] of 5
+    for ori, (a, b) in {"axial": (1, 5), "coronal": (1, 6), "sagittal": (1, 4)}.items():
+        assert cut[ori].shape[0] == b - a
+        assert torch.allclose(cut[ori], full[ori][a:b])
+
+
+def test_slice_range_default_and_full_range_keep_everything(swoop):
+    for sr in (None, (0.0, 1.0)):
+        item = SliceBagDataset(swoop, img_size=16, slice_range=sr)[0]
+        assert item["axial"].shape[0] == 6 and item["coronal"].shape[0] == 7 and item["sagittal"].shape[0] == 5
+
+
+def test_slice_range_never_empties_a_bag(swoop):
+    item = SliceBagDataset(swoop, img_size=16, slice_range=(0.99, 1.0))[0]
+    assert min(item[o].shape[0] for o in ("axial", "coronal", "sagittal")) >= 1
+
+
+@pytest.mark.parametrize("bad", [(0.5, 0.5), (0.8, 0.2), (-0.1, 0.5), (0.2, 1.2), "abc", [0.1]])
+def test_slice_range_is_validated(swoop, bad):
+    with pytest.raises(ValueError, match="slice_range"):
+        SliceBagDataset(swoop, img_size=16, slice_range=bad)

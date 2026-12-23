@@ -113,6 +113,28 @@ def _fit_slices(vol: np.ndarray, zooms: tuple[float, float], size: int,
     return (canvas - mean) / std
 
 
+def _check_slice_range(slice_range) -> Optional[tuple[float, float]]:
+    if slice_range is None:
+        return None
+    try:
+        lo, hi = (float(v) for v in slice_range)
+    except (TypeError, ValueError):
+        raise ValueError(f"data.slice_range must be [low, high], got {slice_range!r}") from None
+    if not 0.0 <= lo < hi <= 1.0:
+        raise ValueError(f"data.slice_range needs 0 <= low < high <= 1, got [{lo}, {hi}]")
+    return (lo, hi)
+
+
+def _crop_slices(vol: np.ndarray, slice_range: Optional[tuple[float, float]]) -> np.ndarray:
+    """Keep slices ``floor(lo*N) .. ceil(hi*N)`` of an (N, H, W) stack (never fewer than one)."""
+    if slice_range is None or slice_range == (0.0, 1.0):
+        return vol
+    n = vol.shape[0]
+    start = min(int(np.floor(slice_range[0] * n)), n - 1)
+    stop = max(int(np.ceil(slice_range[1] * n)), start + 1)
+    return vol[start:stop]
+
+
 class SliceBagDataset(Dataset):
     """
     Wraps a SwoopDataset and serves three-orientation slice bags.
@@ -131,6 +153,10 @@ class SliceBagDataset(Dataset):
     augmentation : str | bool
         Online augmentation level of ``hyperfind.data.augment`` ("none", "basic", "intensity"), applied to
         each orientation's bag as a whole.  Use it for the training set only.
+    slice_range : (float, float) | None
+        Keep only the slices from this fraction of the through-plane axis, e.g. ``(0.2, 0.8)`` for the central 60 %
+        of each orientation.  ``None`` (default) keeps every slice.  Applied after the cache, so the cache is shared
+        with full-volume runs; at least one slice is always kept.
     """
 
     def __init__(
@@ -140,8 +166,10 @@ class SliceBagDataset(Dataset):
         cache_dir: Optional[Path] = None,
         slice_axes: Optional[dict[str, int]] = None,
         augmentation: str | bool = "none",
+        slice_range: Optional[tuple[float, float]] = None,
     ):
         self.ds = swoop_dataset
+        self.slice_range = _check_slice_range(slice_range)
         self.augmentation = resolve_level(augmentation)
         self.img_size = img_size
         self.slice_axes = {**DEFAULT_SLICE_AXES, **(slice_axes or {})}
@@ -207,6 +235,7 @@ class SliceBagDataset(Dataset):
 
     def _native_bag(self, idx: int, ori: str) -> torch.Tensor:
         vol, zooms = self._load_native(idx, ori)
+        vol = _crop_slices(vol, self.slice_range)
         return _fit_slices(vol.astype(np.float32), zooms, self.img_size, self.augmentation)
 
     # ── item ──────────────────────────────────────────────────────────────────
