@@ -43,6 +43,7 @@ from torch.optim import AdamW
 from torch.optim.lr_scheduler import CosineAnnealingLR
 from torch.utils.tensorboard import SummaryWriter
 
+from hyperfind.data.augment import resolve_level
 from hyperfind.data.plane_labels import PLANES, plane_labels
 from hyperfind.evaluation.metrics import worst_of_proba
 from hyperfind.evaluation.metrics import point_metrics
@@ -210,6 +211,7 @@ def run_epoch(
 
 def main(cfg: dict):
     set_seed(get_seed(cfg))
+    augmentation = resolve_level(cfg["data"].get("augmentation", "basic"))   # fail on a typo before loading data
     split_seed = get_split_seed(cfg)
 
     out_dir = Path(cfg["output"]["run_dir"])
@@ -257,9 +259,10 @@ def main(cfg: dict):
     num_workers  = cfg["data"].get("num_workers", 2)
     batch_size   = cfg["model"].get("batch_size", 4)
 
+    logger.info("Training augmentation: %s", augmentation)
     train_loader = make_volume_loader(
         train_df, target_shape=target_shape, batch_size=batch_size,
-        cache_dir=cache_dir, augment=True, num_workers=num_workers,
+        cache_dir=cache_dir, augment=augmentation, shuffle=True, num_workers=num_workers,
     )
     val_loader = make_volume_loader(
         val_df, target_shape=target_shape, batch_size=batch_size,

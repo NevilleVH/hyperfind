@@ -43,6 +43,14 @@ variants:
   stop_macro_auc_delta:         # and a new best has to beat the old one by 0.005
     training.early_stop_metric: macro_auc
     training.min_delta: 0.005
+  # Online augmentation, at the best learning rate so far so that each differs from `lr_lower` only in the
+  # augmentation (`lr_lower` itself uses `basic`).  See hyperfind/data/augment.py.
+  lr_lower_no_augmentation:
+    training.lr: 3.0e-5
+    data.augmentation: none
+  lr_lower_intensity_augmentation:   # basic plus gamma, contrast, bias field, rotation up to 5 degrees and shrink up to 10%
+    training.lr: 3.0e-5
+    data.augmentation: intensity
   # Synthetic Poor scans added to the training set, at the best learning rate so far so that each differs from
   # `lr_lower` only in the synthetic data.  Needs
   #   --var SYNTHETIC_LABELS=<path to synthetic_labels.tsv from scripts/generate_synthetic.py>

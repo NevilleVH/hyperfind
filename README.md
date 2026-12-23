@@ -160,6 +160,18 @@ python -m hyperfind.training.train_resnet3d --config configs/resnet3d.yaml confi
 - Model B backpropagates through every slice of a scan at once, so memory use is dominated by `model.img_size`; the local overlay uses 112 px instead of 224. Model C runs three volumes per scan, so `model.batch_size` counts scans (default 2); it can be shrunk with `--set model.target_shape=[64,64,16] --set model.batch_size=1`.
 - Model C puts each plane's thin axis last before resizing and weights its loss by each plane's own class frequencies, so the class balance is the same in every plane. A blank plane is skipped and its label ignored. Overall validation balanced accuracy (worst of the planes) drives early stopping unless `training.early_stop_metric` says otherwise, and per-plane balanced accuracy is logged. `film` is a planned `plane_embedding` option and is not implemented yet.
 
+### Online augmentation
+
+`data.augmentation` (Models B and C, training set only) picks how training images are varied on the fly:
+
+| Level | Model B (2D slices) | Model C (3D volumes, per plane) |
+|---|---|---|
+| `none` | nothing | nothing |
+| `basic` | random left-right flip of each orientation's bag | random flips, a random 90° in-plane rotation, ±5% intensity shift |
+| `intensity` | `basic` plus gamma (0.8-1.25), contrast (0.9-1.1), a smooth bias field (±10%) and a rotation of up to 5° with a shrink of up to 10% | the same additions |
+
+Defaults keep earlier results valid: Model B `none`, Model C `basic`. Augmentation never adds noise, blur or ghosting and never translates or crops, because these are the properties raters grade (a head pushed toward the edge is a field-of-view artefact). Randomness comes from torch's generator, so a run with the same `seed` and `num_workers` augments identically. `lr_lower_no_augmentation` and `lr_lower_intensity_augmentation` (`experiments/resnet3d_grid.yaml`) and `augment_basic` and `augment_intensity` (`experiments/cnn_grid.yaml`) compare the levels.
+
 ### Pretrained weights
 
 | Model | Weights | How to get them |
@@ -271,6 +283,7 @@ hyperfind/
 │   │   ├── swoop_dataset.py      #   scan discovery, label join, participant-level splits
 │   │   ├── slice_dataset.py      #   slice bags (3 orientations) for Model B
 │   │   ├── volume_dataset.py     #   3 native-plane 3D volumes per scan for Model C
+│   │   ├── augment.py            #   online augmentation levels for Models B and C
 │   │   ├── plane_labels.py       #   per-plane labels shared by Models A and C
 │   │   ├── fov_corruption.py     #   field-of-view truncation for synthetic Poor scans
 │   │   └── kspace_corruption.py  #   k-space motion simulation for synthetic Poor scans

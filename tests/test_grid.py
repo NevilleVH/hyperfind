@@ -360,3 +360,21 @@ def test_shipped_resnet_grid_has_synthetic_variants_that_differ_from_lr_lower_on
     run = grid.expand(spec, seeds=[1], variants=["lr_lower_synthetic_300"])[0]
     sets = grid.set_flags(spec, run, "/r", {"SYNTHETIC_LABELS": "/s.tsv"})
     assert "data.synthetic_max_scans=300" in sets and "training.lr=3.0e-05" in sets
+
+
+def test_shipped_grids_have_augmentation_variants_that_differ_only_in_the_augmentation():
+    cnn = grid.load_spec(REPO / "experiments" / "cnn_grid.yaml", REPO)
+    assert {k: v for k, v in cnn.variants["augment_basic"].items()} == {"data.augmentation": "basic"}
+    assert cnn.variants["augment_intensity"] == {"data.augmentation": "intensity"}
+
+    res = grid.load_spec(REPO / "experiments" / "resnet3d_grid.yaml", REPO)
+    base = res.variants["lr_lower"]
+    for v, level in (("lr_lower_no_augmentation", "none"), ("lr_lower_intensity_augmentation", "intensity")):
+        extra = {k: val for k, val in res.variants[v].items() if base.get(k) != val}
+        assert extra == {"data.augmentation": level}
+
+
+def test_shipped_configs_default_to_the_behaviour_before_augmentation_was_an_option():
+    import yaml
+    assert yaml.safe_load((REPO / "configs" / "cnn.yaml").read_text())["data"]["augmentation"] == "none"
+    assert yaml.safe_load((REPO / "configs" / "resnet3d.yaml").read_text())["data"]["augmentation"] == "basic"

@@ -48,6 +48,7 @@ import torch
 import torch.nn.functional as F
 from torch.utils.data import DataLoader, Dataset
 
+from hyperfind.data.augment import augment_stack, resolve_level
 from hyperfind.data.swoop_dataset import IGNORE_LABEL, SwoopDataset
 
 logger = logging.getLogger(__name__)
@@ -86,11 +87,13 @@ def _cache_key(path) -> str:
     return f"{p.parent.name}__{name}"
 
 
-def _fit_slices(vol: np.ndarray, zooms: tuple[float, float], size: int) -> torch.Tensor:
+def _fit_slices(vol: np.ndarray, zooms: tuple[float, float], size: int,
+                augmentation: str = "none") -> torch.Tensor:
     """
     Resize a stack of slices (N, H, W) to (N, 3, size, size) preserving the
     physical aspect ratio (``zooms`` = voxel size along H and W), zero-padded
-    (background) to a square, then ImageNet-normalised.
+    (background) to a square, then ImageNet-normalised.  ``augmentation`` (see
+    ``hyperfind.data.augment``) is applied to the whole stack in [0, 1] before that normalisation.
     """
     n, h, w = vol.shape
     phys_h, phys_w = h * float(zooms[0]), w * float(zooms[1])
@@ -103,6 +106,7 @@ def _fit_slices(vol: np.ndarray, zooms: tuple[float, float], size: int) -> torch
     top, left = (size - new_h) // 2, (size - new_w) // 2
     canvas = torch.zeros(n, 1, size, size)
     canvas[:, :, top:top + new_h, left:left + new_w] = x
+    canvas = augment_stack(canvas, augmentation)
     canvas = canvas.repeat(1, 3, 1, 1)
     mean = torch.tensor(_IMAGENET_MEAN).view(1, 3, 1, 1)
     std = torch.tensor(_IMAGENET_STD).view(1, 3, 1, 1)
@@ -124,6 +128,9 @@ class SliceBagDataset(Dataset):
     slice_axes : dict | None
         Override of the native through-plane axis per orientation
         (keys "axial", "coronal", "sagittal").
+    augmentation : str | bool
+        Online augmentation level of ``hyperfind.data.augment`` ("none", "basic", "intensity"), applied to
+        each orientation's bag as a whole.  Use it for the training set only.
     """
 
     def __init__(
@@ -132,8 +139,10 @@ class SliceBagDataset(Dataset):
         img_size: int = 224,
         cache_dir: Optional[Path] = None,
         slice_axes: Optional[dict[str, int]] = None,
+        augmentation: str | bool = "none",
     ):
         self.ds = swoop_dataset
+        self.augmentation = resolve_level(augmentation)
         self.img_size = img_size
         self.slice_axes = {**DEFAULT_SLICE_AXES, **(slice_axes or {})}
         self.cache_dir = Path(cache_dir) if cache_dir else None
@@ -198,7 +207,7 @@ class SliceBagDataset(Dataset):
 
     def _native_bag(self, idx: int, ori: str) -> torch.Tensor:
         vol, zooms = self._load_native(idx, ori)
-        return _fit_slices(vol.astype(np.float32), zooms, self.img_size)
+        return _fit_slices(vol.astype(np.float32), zooms, self.img_size, self.augmentation)
 
     # ── item ──────────────────────────────────────────────────────────────────
 

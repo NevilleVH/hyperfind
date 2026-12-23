@@ -39,6 +39,7 @@ from torch.optim import AdamW
 from torch.optim.lr_scheduler import CosineAnnealingLR
 from torch.utils.tensorboard import SummaryWriter
 
+from hyperfind.data.augment import resolve_level
 from hyperfind.data.slice_dataset import ORIENTATIONS
 from hyperfind.data.swoop_dataset import (
     IGNORE_LABEL,
@@ -304,6 +305,7 @@ def evaluate(
 
 def main(cfg: dict):
     set_seed(get_seed(cfg))
+    augmentation = resolve_level(cfg["data"].get("augmentation", "none"))   # fail on a typo before loading data
     split_seed = get_split_seed(cfg)
     run_dir = Path(cfg["output"]["run_dir"])
     run_dir.mkdir(parents=True, exist_ok=True)
@@ -346,9 +348,12 @@ def main(cfg: dict):
     cache_dir = Path(cfg["output"].get("cache_dir", run_dir / "vol_cache"))
     img_size  = cfg["model"].get("img_size", 224)
 
+    logger.info("Training augmentation: %s", augmentation)
+
     def _make_slice_ds(swoop_ds, shuffle):
         sds = SliceBagDataset(swoop_ds, img_size=img_size, cache_dir=cache_dir,
-                              slice_axes=cfg["data"].get("slice_axes"))
+                              slice_axes=cfg["data"].get("slice_axes"),
+                              augmentation=augmentation if shuffle else "none")   # training loader only
         return make_loader(sds, shuffle=shuffle,
                            num_workers=cfg.get("num_workers", 4),
                            pin_memory=(device.type == "cuda"))
