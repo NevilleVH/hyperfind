@@ -36,7 +36,7 @@ from __future__ import annotations
 
 import logging
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Literal, Union
 
@@ -59,11 +59,15 @@ class CorruptionConfig:
     phase_encode_axis : 0 | 1 | 2 | "random"
         Array axis of the volume that is the PE direction.  "random" draws one
         of the two in-plane axes (not the slice axis) per volume.
-    corruption_fraction : float
-        Fraction of PE lines replaced (inter_shot) / ramped (intra_scan).
-    centre_fraction : float
+    corruption_fraction : float | [low, high]
+        Fraction of PE lines replaced (inter_shot) / ramped (intra_scan).  A
+        [low, high] pair draws a fresh value uniformly for every volume, so a
+        set spans mild to severe movement; a single number gives every volume
+        the same severity.
+    centre_fraction : float | [low, high]
         Fraction of lines either side of the k-space centre always kept from
-        the original (keeps the overall contrast, as in ArtifactID).
+        the original (keeps the overall contrast, as in ArtifactID).  A pair
+        is drawn per volume, as above (the two draws are independent).
     n_motion_states : int
         Number of moved copies the corrupted lines are drawn from.
     max_shift_mm, max_rotation_deg : float
@@ -89,8 +93,8 @@ class CorruptionConfig:
     """
     corruption_type:      CorruptionType = "both"
     phase_encode_axis:    Union[int, str] = "random"
-    corruption_fraction:  float          = 0.20
-    centre_fraction:      float          = 0.04
+    corruption_fraction:  Union[float, tuple] = 0.20
+    centre_fraction:      Union[float, tuple] = 0.04
     n_motion_states:      int            = 2
     max_shift_mm:         float          = 6.0
     max_rotation_deg:     float          = 5.0
@@ -105,8 +109,8 @@ class CorruptionConfig:
             raise ValueError(f"unknown corruption_type {self.corruption_type!r}")
         if self.line_order not in ("random", "sequential"):
             raise ValueError(f"unknown line_order {self.line_order!r}")
-        if not 0.0 < self.corruption_fraction <= 1.0:
-            raise ValueError("corruption_fraction must be in (0, 1]")
+        self.corruption_fraction = _scalar_or_range(self.corruption_fraction, "corruption_fraction", 0.0, 1.0, True)
+        self.centre_fraction = _scalar_or_range(self.centre_fraction, "centre_fraction", 0.0, 0.5, False)
         if self.n_motion_states < 1:
             raise ValueError("n_motion_states must be >= 1")
         if self.phase_encode_axis != "random" and int(self.phase_encode_axis) not in (0, 1, 2):
@@ -114,6 +118,35 @@ class CorruptionConfig:
 
 
 # ── helpers ───────────────────────────────────────────────────────────────────
+
+def _scalar_or_range(value, name: str, low: float, high: float, low_open: bool):
+    """A number, or a [low, high] pair (list from YAML or tuple) returned as a tuple; both inside the bounds."""
+    if isinstance(value, (list, tuple)):
+        if len(value) != 2 or not value[0] <= value[1]:
+            raise ValueError(f"{name} range must be [low, high] with low <= high, got {list(value)}")
+        value, ends = tuple(float(v) for v in value), tuple(float(v) for v in value)
+    else:
+        value = float(value)
+        ends = (value,)
+    for v in ends:
+        if not ((low < v if low_open else low <= v) and v <= high):
+            bound = f"({low}, {high}]" if low_open else f"[{low}, {high}]"
+            raise ValueError(f"{name} must be in {bound}, got {v}")
+    return value
+
+
+def draw_severity(cfg: "CorruptionConfig", rng: np.random.Generator) -> "CorruptionConfig":
+    """
+    ``cfg`` with a single number for each severity setting that was given as a range.  Draws
+    nothing from ``rng`` when neither is a range, so fixed-severity runs are unchanged.
+    """
+    out = {}
+    for name in ("corruption_fraction", "centre_fraction"):
+        v = getattr(cfg, name)
+        if isinstance(v, tuple):
+            out[name] = float(rng.uniform(v[0], v[1]))
+    return replace(cfg, **out) if out else cfg
+
 
 def resolve_pe_axis(pe: Union[int, str], slice_axis: int, rng: np.random.Generator) -> int:
     """PE array axis for one volume ("random" → one of the in-plane axes)."""
@@ -248,6 +281,7 @@ def corrupt_volume(
     if arr.ndim != 3:
         raise ValueError(f"expected a 3-D volume, got shape {arr.shape}")
     pe = resolve_pe_axis(cfg.phase_encode_axis, slice_axis, rng) if pe_axis is None else int(pe_axis)
+    cfg = draw_severity(cfg, rng)
 
     out = arr.astype(np.float32)
     if cfg.corruption_type in ("inter_shot", "both"):

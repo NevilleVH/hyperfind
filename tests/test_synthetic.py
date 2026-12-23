@@ -125,6 +125,15 @@ def test_orientations_setting_limits_corrupted_planes(dataset_dir, tmp_path):
     assert set(df["corrupted_orientation"]) == {"cor"} and len(df) == 8 * 2
 
 
+def test_generation_accepts_a_severity_range_from_the_config(dataset_dir, tmp_path):
+    out = tmp_path / "out"
+    cfg = _cfg(dataset_dir, out)
+    cfg["corruption"]["corruption_fraction"] = [0.1, 0.5]        # a YAML list, as in configs/synthetic.yaml
+    cfg["corruption"]["centre_fraction"] = [0.0, 0.04]
+    _load_script().main(cfg)
+    assert len(pd.read_csv(out / "synthetic_labels.tsv", sep="\t")) == 48
+
+
 def test_unknown_corruption_setting_is_rejected(dataset_dir, tmp_path):
     cfg = _cfg(dataset_dir, tmp_path / "synth")
     cfg["corruption"]["max_shift_voxels"] = 4          # the old name

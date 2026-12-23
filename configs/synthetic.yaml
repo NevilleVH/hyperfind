@@ -38,9 +38,11 @@ corruption:
 
   # Fraction of PE lines affected (0–1). Controls artefact severity.
   # Start conservative (0.10–0.20); increase if synthetic scans look too mild.
+  # A pair, e.g. [0.2, 0.6], draws a new value per volume so the set spans mild to severe.
   corruption_fraction: 0.20
 
   # Fraction of lines either side of the k-space centre that are never corrupted
+  # (0 = nothing protected). A pair [low, high] is drawn per volume, independently of the above.
   centre_fraction: 0.04
 
   # Corrupted lines are drawn from this many rigidly moved copies of the volume
