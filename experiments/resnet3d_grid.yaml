@@ -68,6 +68,18 @@ variants:
     training.lr: 3.0e-5
     data.synthetic_label_file: "${SYNTHETIC_LABELS}"
     data.synthetic_max_scans: 600
+  # Which synthetic corruption helps?  300 scans of one kind, at `lr_lower`, from the same SYNTHETIC_LABELS file
+  # (needs a TSV with corruption_kind, i.e. generated with fov={}).  Compare with `lr_lower` and `lr_lower_synthetic_300`.
+  lr_lower_synthetic_fov_300:
+    training.lr: 3.0e-5
+    data.synthetic_label_file: "${SYNTHETIC_LABELS}"
+    data.synthetic_kinds: [fov]
+    data.synthetic_max_scans: 300
+  lr_lower_synthetic_motion_300:
+    training.lr: 3.0e-5
+    data.synthetic_label_file: "${SYNTHETIC_LABELS}"
+    data.synthetic_kinds: [motion]
+    data.synthetic_max_scans: 300
   # Loss ablations: which terms of Focal(class weights) + EMD matter?
   loss_focal_only:
     loss.use_emd: false

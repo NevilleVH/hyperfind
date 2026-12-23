@@ -384,3 +384,58 @@ def test_fov_alone_with_empty_mapping_uses_defaults(dataset_dir, tmp_path):
 def test_unknown_fov_setting_is_rejected(dataset_dir, tmp_path):
     with pytest.raises(ValueError, match="Unknown fov"):
         _load_script().main(_cfg(dataset_dir, tmp_path / "synth", fov={"cut": 0.1}))
+
+
+# ── synthetic kinds (motion / fov) ────────────────────────────────────────────
+
+def _kind_rows(tmp_path, kinds=None):
+    """Six rows over three participants; kinds alternate motion/fov unless None (an older TSV, no column)."""
+    rows = []
+    for i in range(6):
+        row = {"scan_name": f"s{i}", "participant_id": ("100001", "100002", "100003")[i % 3],
+               "qc_label": "Poor", "axi_path": _nii(tmp_path, f"k{i}")}
+        if kinds is not None:
+            row["corruption_kind"] = kinds[i % len(kinds)]
+        rows.append(row)
+    return _write_tsv(tmp_path, rows)
+
+
+def test_kinds_filter_keeps_only_those_corruptions(tmp_path):
+    tsv = _kind_rows(tmp_path, ["motion", "fov"])
+    fov = load_synthetic_rows(tsv, kinds=["fov"])
+    assert fov["scan_name"].tolist() == ["s1", "s3", "s5"] and set(fov["corruption_kind"]) == {"fov"}
+    assert len(load_synthetic_rows(tsv, kinds=["motion", "fov"])) == 6 == len(load_synthetic_rows(tsv))
+    assert len(load_synthetic_rows(tsv, kinds="motion")) == 3             # a bare string is accepted
+
+
+def test_kinds_filter_applies_after_the_leakage_filter_and_before_the_cap(tmp_path):
+    tsv = _kind_rows(tmp_path, ["motion", "fov"])
+    out = load_synthetic_rows(tsv, train_participants=["100001", "100002"], kinds=["fov"], max_scans=1, seed=0)
+    assert len(out) == 1 and out["corruption_kind"].iloc[0] == "fov" and out["participant_id"].iloc[0] in {"100001", "100002"}
+    # 4 rows left after the leakage filter, 2 of them fov: asking for 5 keeps both
+    assert len(load_synthetic_rows(tsv, train_participants=["100001", "100002"], kinds=["fov"], max_scans=5)) == 2
+
+
+def test_tsv_without_a_kind_column_is_all_motion(tmp_path):
+    tsv = _kind_rows(tmp_path, None)
+    assert len(load_synthetic_rows(tsv, kinds=["motion"])) == 6
+    with pytest.raises(ValueError, match="leaves no synthetic scans"):
+        load_synthetic_rows(tsv, kinds=["fov"])
+
+
+def test_a_kind_with_no_rows_is_an_error_not_an_empty_set(tmp_path):
+    tsv = _kind_rows(tmp_path, ["motion"])
+    with pytest.raises(ValueError, match="fov.*leaves no synthetic scans"):
+        load_synthetic_rows(tsv, kinds=["fov"])
+
+
+@pytest.mark.parametrize("bad", [["noise"], [], ["fov", "banding"]])
+def test_unknown_or_empty_kinds_are_rejected(tmp_path, bad):
+    with pytest.raises(ValueError, match="kinds"):
+        load_synthetic_rows(_kind_rows(tmp_path, ["motion", "fov"]), kinds=bad)
+
+
+def test_kinds_filter_is_seeded_like_the_cap(tmp_path):
+    tsv = _kind_rows(tmp_path, ["fov"])
+    a = load_synthetic_rows(tsv, kinds=["fov"], max_scans=3, seed=1)["scan_name"].tolist()
+    assert a == load_synthetic_rows(tsv, kinds=["fov"], max_scans=3, seed=1)["scan_name"].tolist()

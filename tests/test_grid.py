@@ -351,7 +351,7 @@ def test_shipped_cnn_grid_has_synthetic_variants_that_need_the_variable():
 
 def test_shipped_resnet_grid_has_synthetic_variants_that_differ_from_lr_lower_only_in_the_data():
     spec = grid.load_spec(REPO / "experiments" / "resnet3d_grid.yaml", REPO)
-    syn = [v for v in spec.variants if "synthetic" in v]
+    syn = [v for v in spec.variants if "synthetic" in v and "_fov_" not in v and "_motion_" not in v]
     assert syn == ["lr_lower_synthetic_100", "lr_lower_synthetic_300", "lr_lower_synthetic_600"]
     base = spec.variants["lr_lower"]
     for v in syn:
@@ -378,3 +378,13 @@ def test_shipped_configs_default_to_the_behaviour_before_augmentation_was_an_opt
     import yaml
     assert yaml.safe_load((REPO / "configs" / "cnn.yaml").read_text())["data"]["augmentation"] == "none"
     assert yaml.safe_load((REPO / "configs" / "resnet3d.yaml").read_text())["data"]["augmentation"] == "basic"
+
+
+def test_shipped_resnet_grid_has_single_kind_synthetic_variants_that_differ_only_in_the_kind():
+    spec = grid.load_spec(REPO / "experiments" / "resnet3d_grid.yaml", REPO)
+    ref = spec.variants["lr_lower_synthetic_300"]
+    for v, kind in (("lr_lower_synthetic_fov_300", ["fov"]), ("lr_lower_synthetic_motion_300", ["motion"])):
+        extra = {k: val for k, val in spec.variants[v].items() if ref.get(k) != val}
+        assert extra == {"data.synthetic_kinds": kind}
+    run = grid.expand(spec, seeds=[1], variants=["lr_lower_synthetic_fov_300"])[0]
+    assert "data.synthetic_kinds=[fov]" in grid.set_flags(spec, run, "/r", {"SYNTHETIC_LABELS": "/s.tsv"})

@@ -22,6 +22,7 @@ data:
   # participant is in the training split are used (no leakage into val/test).
   synthetic_label_file: null          # e.g. data/synthetic_poor/synthetic_labels.tsv
   synthetic_max_scans: null           # use at most this many (random, fixed by split_seed); null = all
+  synthetic_kinds: null               # [motion], [fov] or [motion, fov]: only synthetic scans made by these; null = all
 
   # Online augmentation of the training set (hyperfind/data/augment.py):
   #   none       nothing
