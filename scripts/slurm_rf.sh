@@ -91,6 +91,9 @@ singularity exec \
         --set "n_jobs=${N_JOBS}" \
         "$@"
 
+STATUS=$?   # keep the training exit code: the echo below must not turn a crash into COMPLETED
+
 echo "======================================================"
 echo " Done: $(date)"
 echo "======================================================"
+exit "${STATUS}"
