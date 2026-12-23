@@ -221,3 +221,11 @@ def test_slurm_scripts_layer_local_yaml_after_the_model_config():
         text = (repo / "scripts" / script).read_text()
         assert "configs/local.yaml" in text and "--config ${CONFIGS}" in text
         assert text.index('CONFIGS="/workspace/${CONFIG}"') < text.index('CONFIGS="${CONFIGS} /workspace/configs/local.yaml"')
+
+
+def test_slurm_scripts_end_with_the_training_exit_code():
+    repo = Path(__file__).resolve().parents[1]
+    for script in ("slurm_train.sh", "slurm_rf.sh"):
+        lines = [l for l in (repo / "scripts" / script).read_text().splitlines() if l.strip()]
+        assert lines[-1] == 'exit "${STATUS}"'
+        assert any(l.startswith("STATUS=$?") for l in lines)
