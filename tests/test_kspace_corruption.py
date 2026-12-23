@@ -187,3 +187,62 @@ def test_restore_zero_mask_keeps_exact_zeros_and_changes_the_rest():
     assert (kept[vol == 0] == 0).all()
     assert np.array_equal(kept[vol != 0], plain[vol != 0])   # only the zero voxels differ
     assert not np.allclose(kept, vol)                        # still corrupted
+
+
+# ── severity ranges ───────────────────────────────────────────────────────────
+
+def test_range_is_stored_as_a_tuple_and_a_number_stays_a_number():
+    c = _cfg(corruption_fraction=[0.2, 0.6], centre_fraction=[0.0, 0.04])
+    assert c.corruption_fraction == (0.2, 0.6) and c.centre_fraction == (0.0, 0.04)
+    d = _cfg(corruption_fraction=0.3, centre_fraction=0)
+    assert d.corruption_fraction == 0.3 and d.centre_fraction == 0.0
+
+
+@pytest.mark.parametrize("kw", [
+    {"corruption_fraction": [0.6, 0.2]}, {"corruption_fraction": [0.0, 0.5]}, {"corruption_fraction": [0.2, 1.2]},
+    {"corruption_fraction": [0.2]}, {"corruption_fraction": [0.1, 0.2, 0.3]},
+    {"centre_fraction": [0.0, 0.7]}, {"centre_fraction": -0.1},
+])
+def test_invalid_severity_ranges_raise(kw):
+    with pytest.raises(ValueError):
+        _cfg(**kw)
+
+
+def test_draw_severity_stays_in_range_and_varies_between_volumes():
+    from hyperfind.data.kspace_corruption import draw_severity
+    cfg = _cfg(corruption_fraction=[0.2, 0.6], centre_fraction=[0.0, 0.04])
+    rng = np.random.default_rng(0)
+    drawn = [draw_severity(cfg, rng) for _ in range(50)]
+    assert all(0.2 <= d.corruption_fraction <= 0.6 and 0.0 <= d.centre_fraction <= 0.04 for d in drawn)
+    assert len({d.corruption_fraction for d in drawn}) > 40
+    assert all(isinstance(d.corruption_fraction, float) for d in drawn)
+
+
+def test_fixed_severity_consumes_no_random_numbers_so_old_settings_reproduce():
+    from hyperfind.data.kspace_corruption import draw_severity
+    rng = np.random.default_rng(3)
+    before = rng.bit_generator.state
+    assert draw_severity(_cfg(), rng) is not None
+    assert rng.bit_generator.state == before
+
+
+def test_degenerate_range_draws_that_value():
+    from hyperfind.data.kspace_corruption import draw_severity
+    d = draw_severity(_cfg(corruption_fraction=[0.3, 0.3]), np.random.default_rng(1))
+    assert d.corruption_fraction == pytest.approx(0.3)
+
+
+def test_ranged_severity_changes_how_much_each_volume_is_corrupted():
+    vol = _volume()
+    cfg = _cfg(corruption_fraction=[0.05, 0.9], centre_fraction=0.0)
+    rng = np.random.default_rng(0)
+    errs = [float(np.abs(corrupt_volume(vol, cfg, rng) - vol).mean()) for _ in range(12)]
+    assert max(errs) > 1.5 * min(errs)                       # a spread, not one severity
+
+
+def test_a_ranged_run_is_reproducible_from_its_seed():
+    vol = _volume()
+    cfg = _cfg(corruption_fraction=[0.1, 0.6])
+    a = corrupt_volume(vol, cfg, np.random.default_rng(5))
+    b = corrupt_volume(vol, cfg, np.random.default_rng(5))
+    assert np.array_equal(a, b)
