@@ -33,6 +33,11 @@ data:
 
   val_frac:  0.15
   test_frac: 0.15
+  # k-fold cross-validation (see README): both null = the ordinary train / val / test split.  With both set, a run
+  # trains on the other folds (minus data.inner_val_frac of them, default 0.10, for early stopping), scores fold
+  # `fold` out of `n_folds`, and never loads the test participants; predictions go to predictions_oof.csv.
+  n_folds: null
+  fold: null
 
   # Pre-process and cache volumes as .npy for faster subsequent epochs
   cache_dir: ${HYPERFIND_WORKDIR:-.}/runs/resnet3d/volume_cache_128x128x32

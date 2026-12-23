@@ -49,6 +49,7 @@ from hyperfind.evaluation.metrics import worst_of_proba
 from hyperfind.evaluation.metrics import point_metrics
 from hyperfind.evaluation.predictions import export_predictions, softmax
 from hyperfind.data.swoop_dataset import IGNORE_LABEL, SwoopDataset
+from hyperfind.data.splits import make_splits
 from hyperfind.data.synthetic import load_synthetic_rows
 from hyperfind.data.volume_dataset import make_volume_loader
 from hyperfind.utils.checkpoints import finish_checkpoint
@@ -232,15 +233,11 @@ def main(cfg: dict):
         max_scans=cfg["data"].get("max_scans"),
         subset_seed=split_seed,
     )
-    train_ds, val_ds, test_ds = ds.split(
-        val_frac=cfg["data"].get("val_frac", 0.15),
-        test_frac=cfg["data"].get("test_frac", 0.15),
-        seed=split_seed,
-    )
+    train_ds, val_ds, test_ds, eval_name = make_splits(ds, cfg, split_seed)
     # VolumeDataset works on DataFrames, not SwoopDataset views
     train_df, val_df, test_df = train_ds.df, val_ds.df, test_ds.df
-    logger.info("Split: train=%d  val=%d  test=%d",
-                len(train_df), len(val_df), len(test_df))
+    logger.info("Split: train=%d  val=%d  %s=%d",
+                len(train_df), len(val_df), eval_name, len(test_df))
 
     # Include synthetic Poor scans in the training set only (and only those derived
     # from training participants, to avoid leakage into val/test)
@@ -385,7 +382,7 @@ def main(cfg: dict):
 
     # per-scan probabilities (input to hyperfind.evaluation.evaluate) and the protocol metrics from them
     results = {"best_val_balanced_accuracy": best_val_bal_acc, "early_stopping": stopper.summary()}
-    for split, metrics, pred in [("val", val_m, val_pred), ("test", test_m, test_pred)]:
+    for split, metrics, pred in [("val", val_m, val_pred), (eval_name, test_m, test_pred)]:
         results[split] = {**metrics, "protocol_metrics": export_predictions(
             out_dir, split, pred["scan_ids"], pred["y"], pred["proba"])}
     with open(out_dir / "results.json", "w") as f:

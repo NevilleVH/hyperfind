@@ -52,7 +52,7 @@ SLURM_SCRIPTS = {
 }
 # Set by the launcher for every run, so a variant may not override them.  ``split_seed`` in particular
 # must stay fixed, or runs would no longer be scored on the same val and test scans.
-RESERVED_KEYS = ("seed", "split_seed", "output.run_dir")
+RESERVED_KEYS = ("seed", "split_seed", "output.run_dir", "data.n_folds", "data.fold")
 _NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
 _TOP_KEYS = {"name", "description", "model", "config", "selection_metric", "report_metrics", "seeds",
              "variants"}
@@ -68,10 +68,12 @@ class Run:
     variant: str
     seed: int
     overrides: Mapping[str, Any]
+    fold: int | None = None          # fold of a k-fold run (``launch --n-folds``), None for an ordinary run
+    n_folds: int | None = None
 
     @property
     def name(self) -> str:
-        return f"{self.variant}_s{self.seed}"
+        return f"{self.variant}_s{self.seed}" if self.fold is None else f"{self.variant}_f{self.fold}_s{self.seed}"
 
 
 @dataclass(frozen=True)
@@ -172,13 +174,29 @@ def load_spec(path, repo_root=".") -> Spec:
                 sha256=hashlib.sha256(raw_bytes).hexdigest(), text=raw_bytes.decode("utf-8"))
 
 
-def expand(spec: Spec, seeds: Sequence[int] | None = None, variants: Sequence[str] | None = None) -> list:
-    """Every variant x seed, in spec order; ``seeds`` / ``variants`` narrow it down."""
+def expand(spec: Spec, seeds: Sequence[int] | None = None, variants: Sequence[str] | None = None,
+           n_folds: int | None = None, folds: Sequence[int] | None = None) -> list:
+    """
+    Every variant x seed, in spec order; ``seeds`` / ``variants`` narrow it down.  With ``n_folds`` each is
+    also run once per fold (all of them, or just ``folds``): ``<variant>_f<fold>_s<seed>``.
+    """
+    if n_folds is None and folds is not None:
+        raise SpecError("--folds needs --n-folds")
+    if n_folds is not None:
+        if n_folds < 2:
+            raise SpecError("--n-folds must be at least 2")
+        chosen_folds = list(range(n_folds)) if folds is None else list(folds)
+        bad = [f for f in chosen_folds if not 0 <= f < n_folds]
+        if bad or len(set(chosen_folds)) != len(chosen_folds):
+            raise SpecError(f"--folds must be distinct integers in [0, {n_folds - 1}], got {chosen_folds}")
+    else:
+        chosen_folds = [None]
     chosen = list(spec.variants) if variants is None else list(variants)
     missing = [v for v in chosen if v not in spec.variants]
     if missing:
         raise SpecError(f"variant(s) {missing} not in {spec.path} (have {list(spec.variants)})")
-    return [Run(v, int(s), spec.variants[v]) for v in chosen for s in (spec.seeds if seeds is None else seeds)]
+    return [Run(v, int(s), spec.variants[v], f, n_folds) for v in chosen
+            for f in chosen_folds for s in (spec.seeds if seeds is None else seeds)]
 
 
 # ── submission script ──────────────────────────────────────────────────────────
@@ -221,6 +239,7 @@ def set_flags(spec: Spec, run: Run, runs_root, variables: Mapping[str, str] | No
     """
     items = {**({} if keep_checkpoints else {"output.keep_checkpoint": False}),
              **expand_variables(dict(run.overrides), variables), "seed": run.seed,
+             **({} if run.fold is None else {"data.n_folds": run.n_folds, "data.fold": run.fold}),
              "output.run_dir": str(run_dir(runs_root, spec, run))}
     return [arg for k, v in items.items() for arg in ("--set", f"{k}={yaml_scalar(v)}")]
 
@@ -405,6 +424,9 @@ def _common(ap: argparse.ArgumentParser) -> None:
                     help="directory holding the runs (default: $HYPERFIND_WORKDIR/runs)")
     ap.add_argument("--seeds", type=int, nargs="+", help="override the spec's seeds")
     ap.add_argument("--variants", nargs="+", help="only these variants")
+    ap.add_argument("--n-folds", type=int, help="k-fold cross-validation: run every variant x seed once per fold "
+                    "(<variant>_f<fold>_s<seed>); read the results with `python -m hyperfind.evaluation.kfold`")
+    ap.add_argument("--folds", type=int, nargs="+", help="with --n-folds: only these folds (default all)")
     ap.add_argument("--repo-root", default=".", help="repository root, for the base configs (default: .)")
 
 
@@ -444,7 +466,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         ap.error("--runs-root is required (or set HYPERFIND_WORKDIR)")
     try:
         spec = load_spec(args.spec, args.repo_root)
-        runs = expand(spec, args.seeds, args.variants)
+        runs = expand(spec, args.seeds, args.variants, args.n_folds, args.folds)
     except SpecError as e:
         ap.error(str(e))
 
@@ -474,6 +496,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             sys.stdout.write(script)
         return 0
 
+    if args.n_folds:
+        ap.error("collect does not read k-fold runs; use `python -m hyperfind.evaluation.kfold`")
     summaries, metrics = collect(spec, args.runs_root, args.seeds, args.variants, args.include_test)
     rows, notes = render_table(spec, summaries, metrics)
     print(format_table(rows))

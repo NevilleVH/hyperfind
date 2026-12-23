@@ -58,6 +58,7 @@ from hyperfind.training.early_stopping import from_config as early_stopper_from_
 from hyperfind.utils.checkpoints import finish_checkpoint
 from hyperfind.utils.config import add_config_args, load_config, save_resolved_config
 from hyperfind.utils.device import resolve_device
+from hyperfind.data.splits import make_splits
 from hyperfind.utils.seeding import get_seed, get_split_seed, set_seed
 
 logging.basicConfig(
@@ -325,11 +326,7 @@ def main(cfg: dict):
         max_scans=cfg["data"].get("max_scans"),
         subset_seed=split_seed,
     )
-    train_swoop, val_swoop, test_swoop = full_ds.split(
-        val_frac=cfg["data"].get("val_frac", 0.15),
-        test_frac=cfg["data"].get("test_frac", 0.15),
-        seed=split_seed,
-    )
+    train_swoop, val_swoop, test_swoop, eval_name = make_splits(full_ds, cfg, split_seed)
 
     # Optionally augment the training set with synthetic Poor scans (only those
     # derived from training participants, to avoid leakage into val/test)
@@ -365,8 +362,8 @@ def main(cfg: dict):
     val_loader   = _make_slice_ds(val_swoop,   shuffle=False)
     test_loader  = _make_slice_ds(test_swoop,  shuffle=False)
 
-    logger.info("Train=%d  Val=%d  Test=%d scans",
-                len(train_swoop), len(val_swoop), len(test_swoop))
+    logger.info("Train=%d  Val=%d  %s=%d scans",
+                len(train_swoop), len(val_swoop), eval_name.capitalize(), len(test_swoop))
 
     # ── model ─────────────────────────────────────────────────────────────────
     model_cfg = cfg.get("model", {})
@@ -481,7 +478,7 @@ def main(cfg: dict):
     ckpt = torch.load(best_ckpt, map_location=device)
     model.load_state_dict(ckpt["model_state"])
 
-    test_metrics = evaluate(model, test_loader, criterion, device, "test", writer, epoch,
+    test_metrics = evaluate(model, test_loader, criterion, device, eval_name, writer, epoch,
                                  aux_criteria=aux_criteria, aux_weight=aux_weight,
                                  main_weight=main_weight, run_dir=run_dir)
     # validation scans with the best checkpoint too (not logged to TensorBoard: it already has every epoch)
@@ -494,7 +491,7 @@ def main(cfg: dict):
         "best_epoch": int(ckpt["epoch"]),
         "early_stopping": stopper.summary(),
         "val": val_metrics,
-        "test": test_metrics,
+        eval_name: test_metrics,
     }
     with open(run_dir / "results.json", "w") as f:
         json.dump(results, f, indent=2)

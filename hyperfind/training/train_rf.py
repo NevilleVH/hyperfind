@@ -44,6 +44,7 @@ from hyperfind.evaluation.predictions import export_predictions
 from hyperfind.features.iqm import FEATURE_NAMES, extract_iqms, is_degenerate
 from hyperfind.models.rf_planes import IGNORE, MODES, PLANES, PlaneFeatures, PlaneRF
 from hyperfind.utils.config import add_config_args, load_config, save_resolved_config
+from hyperfind.data.splits import make_splits
 from hyperfind.utils.seeding import get_seed, get_split_seed, set_seed
 
 logging.basicConfig(
@@ -201,14 +202,10 @@ def main(cfg: dict):
     )
     logger.info("%s", full_ds)
 
-    train_ds, val_ds, test_ds = full_ds.split(
-        val_frac=cfg["data"].get("val_frac", 0.15),
-        test_frac=cfg["data"].get("test_frac", 0.15),
-        seed=split_seed,
-    )
+    train_ds, val_ds, test_ds, eval_name = make_splits(full_ds, cfg, split_seed)
     logger.info(
-        "Split: train=%d  val=%d  test=%d",
-        len(train_ds), len(val_ds), len(test_ds),
+        "Split: train=%d  val=%d  %s=%d",
+        len(train_ds), len(val_ds), eval_name, len(test_ds),
     )
 
     # 2. Feature extraction (every plane of every scan)
@@ -254,7 +251,7 @@ def main(cfg: dict):
 
     # 5. Evaluate
     results = {"mode": mode}
-    for split, f in [("val", f_val), ("test", f_test)]:
+    for split, f in [("val", f_val), (eval_name, f_test)]:
         results[split] = evaluate(model, f, split, writer, 0)
         # per-scan probabilities for hyperfind.evaluation.evaluate, and the protocol (Section 3.6) metrics
         fs = f.complete() if mode == "concat" else f

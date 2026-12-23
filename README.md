@@ -166,6 +166,20 @@ python -m hyperfind.training.train_resnet3d --config configs/resnet3d.yaml confi
 
 `data.slice_range: [low, high]` keeps only that fraction of each orientation's slices along its through-plane axis (`[0.2, 0.8]` is the central 60 %); the default keeps all. The crop happens after the volume cache, so cached volumes are shared with full-volume runs, and at least one slice is always kept. `slice_central_60` and `slice_central_80` (`experiments/cnn_grid.yaml`) compare it with the full bag.
 
+### k-fold cross-validation
+
+A single validation split with a few dozen Poor scans gives wide intervals and rewards whichever variant happened to do well on it. `--n-folds K` runs every variant x seed once per fold, on the participants left after the sealed test participants are removed (carved off first, exactly as in the ordinary split, and never loaded):
+
+```
+python -m hyperfind.grid launch experiments/resnet3d_grid.yaml --runs-root R --variants lr_lower --n-folds 5 --seeds 1 2 3 > submit.sh
+python -m hyperfind.evaluation.kfold --runs-root R --n-folds 5 --seeds 1 2 3 \
+    --model resnet=resnet3d_grid:lr_lower --model rf=rf_mode:per_plane --ensemble both=resnet+rf
+```
+
+Runs are named `<variant>_f<fold>_s<seed>` and set `data.n_folds` / `data.fold` (both `null` for an ordinary run). Folds are participant-grouped and stratified on each participant's modal grade, from `split_seed`, so every model sees the same folds. A fold run trains on the other folds minus `data.inner_val_frac` (default 0.10) of their participants, which picks the checkpoint and stops training; the held-out fold only produces predictions (`predictions_oof.csv`, `results.json` block `oof`). Choosing the checkpoint on the scored fold would make the pooled results optimistic. `grid collect` does not read fold runs.
+
+`hyperfind.evaluation.kfold` pools each seed's folds (every scan is scored once, by a model that never trained on that participant), averages the seeds' probabilities, and reports macro AUC, Poor-vs-rest AUC and quadratic kappa with participant-level intervals, plus Poor sensitivity and specificity at a threshold chosen without the fold it is applied to (`--target-spec`, default 0.90, on the other folds). `NAME@s<seed>` rows are the single seeds; `--ensemble` averages models. The pooled predictions carry scan IDs: keep them out of the repository.
+
 ### Online augmentation
 
 `data.augmentation` (Models B and C, training set only) picks how training images are varied on the fly:
