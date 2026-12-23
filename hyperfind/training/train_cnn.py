@@ -355,6 +355,7 @@ def main(cfg: dict):
     def _make_slice_ds(swoop_ds, shuffle):
         sds = SliceBagDataset(swoop_ds, img_size=img_size, cache_dir=cache_dir,
                               slice_axes=cfg["data"].get("slice_axes"),
+                              slice_range=cfg["data"].get("slice_range"),
                               augmentation=augmentation if shuffle else "none")   # training loader only
         return make_loader(sds, shuffle=shuffle,
                            num_workers=cfg.get("num_workers", 4),

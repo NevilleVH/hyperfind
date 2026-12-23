@@ -32,6 +32,10 @@ variants:
     data.augmentation: basic
   augment_intensity:            # flip, gamma, contrast, bias field, rotation up to 5 degrees and shrink up to 10%
     data.augmentation: intensity
+  slice_central_60:             # only the central 60 % of each orientation's slices (IQMs carry the signal there)
+    data.slice_range: [0.2, 0.8]
+  slice_central_80:             # drop the outer 10 % at each end
+    data.slice_range: [0.1, 0.9]
   mean_pooling:                 # every slice counts equally instead of learned attention
     model.pooling: mean
   no_pretraining:               # random initialisation, like the ResNet's no_pretraining
