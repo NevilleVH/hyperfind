@@ -19,6 +19,14 @@ variants:
   # Architecture / training
   no_fusion_head:               # overall grade = worst of the three orientation heads (matches the label rule)
     loss.main_weight: 0
+  # Other 2D backbones (ImageNet weights).  On an L40S one training step of a scan's 116 slices takes about 44 ms for
+  # MobileNetV2, 30 ms for MobileNetV3-large, 19 ms for ResNet-18 and 32 ms for ResNet-34.
+  backbone_resnet18:
+    model.backbone: resnet18
+  backbone_resnet34:
+    model.backbone: resnet34
+  backbone_mobilenet_v3:
+    model.backbone: mobilenet_v3_large
   mean_pooling:                 # every slice counts equally instead of learned attention
     model.pooling: mean
   no_pretraining:               # random initialisation, like the ResNet's no_pretraining

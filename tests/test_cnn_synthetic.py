@@ -113,3 +113,34 @@ class TestMeanPooling:
         from hyperfind.models.siamese_cnn import SiameseMILCNN
         with pytest.raises(ValueError, match="pooling"):
             SiameseMILCNN(pretrained=False, pooling="max")
+
+
+class TestBackbone:
+    @pytest.mark.parametrize("name, dim", [("mobilenet_v2", 1280), ("mobilenet_v3_large", 960),
+                                           ("resnet18", 512), ("resnet34", 512)])
+    def test_every_backbone_runs_end_to_end_with_its_own_feature_size(self, name, dim):
+        m = SiameseMILCNN(pretrained=False, embed_dim=16, attention_hidden=8, aux_heads=True, backbone=name)
+        assert m.feature_dim == dim
+        x = torch.rand(3, 3, 64, 64)
+        logits, attn, aux = m.eval()(x, x, x, return_aux=True)
+        assert logits.shape == (N_CLASSES,) and aux.shape == (3, N_CLASSES)
+        assert attn["axial"].shape == (3,)
+
+    def test_default_backbone_is_mobilenet_v2_and_keeps_the_old_parameter_names(self):
+        m = SiameseMILCNN(pretrained=False, embed_dim=16, attention_hidden=8)
+        assert m.feature_dim == 1280
+        assert any(k.startswith("backbone.0.") for k in m.state_dict())
+
+    def test_unknown_backbone_is_rejected(self):
+        with pytest.raises(ValueError, match="backbone"):
+            SiameseMILCNN(pretrained=False, backbone="vgg16")
+
+    def test_channels_last_gives_the_same_output(self):
+        torch.manual_seed(0)
+        a = SiameseMILCNN(pretrained=False, embed_dim=16, attention_hidden=8, backbone="resnet18").eval()
+        b = SiameseMILCNN(pretrained=False, embed_dim=16, attention_hidden=8, backbone="resnet18").eval()
+        b.load_state_dict(a.state_dict()); b.use_channels_last()
+        x = torch.rand(3, 3, 64, 64)
+        with torch.no_grad():
+            la, _ = a(x, x, x); lb, _ = b(x, x, x)
+        assert torch.allclose(la, lb, atol=1e-4)

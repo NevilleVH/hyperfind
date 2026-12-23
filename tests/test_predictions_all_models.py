@@ -207,3 +207,17 @@ def test_cnn_trains_end_to_end_with_mean_pooling(tmp_path):
             "output": {"run_dir": str(tmp_path / "cnn_mean"), "cache_dir": str(tmp_path / "cnn_mean_cache")},
             "device": "cpu", "seed": 1, "num_workers": 0})
     assert (tmp_path / "cnn_mean" / "results.json").is_file()
+
+
+@pytest.mark.parametrize("backbone", ["resnet18", "mobilenet_v3_large"])
+def test_cnn_trains_end_to_end_with_another_backbone_and_channels_last(tmp_path, backbone):
+    import hyperfind.training.train_cnn as t
+    root, xl = _dataset(tmp_path)
+    t.main({"data": _data(root, xl),
+            "model": {"img_size": 32, "pretrained": False, "embed_dim": 16, "attention_hidden": 8,
+                      "aux_heads": True, "backbone": backbone},
+            "loss": {"use_emd": False, "use_focal": True, "main_weight": 1.0, "aux_weight": 0.5},
+            "training": {"n_epochs": 1, "patience": 2, "amp": False, "channels_last": True},
+            "output": {"run_dir": str(tmp_path / backbone), "cache_dir": str(tmp_path / f"{backbone}_cache")},
+            "device": "cpu", "seed": 1, "num_workers": 0})
+    assert (tmp_path / backbone / "results.json").is_file()

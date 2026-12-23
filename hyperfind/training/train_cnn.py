@@ -379,7 +379,10 @@ def main(cfg: dict):
         aux_heads=model_cfg.get("aux_heads", False),
         fusion_head=main_weight > 0,
         pooling=model_cfg.get("pooling", "attention"),
+        backbone=model_cfg.get("backbone", "mobilenet_v2"),
     ).to(device)
+    if cfg["training"].get("channels_last", False):
+        model.use_channels_last()
     logger.info("Overall prediction: %s",
                 "fused head" if main_weight > 0 else "worst of per-orientation heads (fusion head off)")
 

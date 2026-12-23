@@ -29,6 +29,7 @@ data:
 
 model:
   img_size: 224
+  backbone: mobilenet_v2       # mobilenet_v2 | mobilenet_v3_large | resnet18 | resnet34 (2D, ImageNet weights if pretrained)
   pretrained: true             # use ImageNet weights
   freeze_backbone: false       # fine-tune the whole network
   embed_dim: 512               # projection dim before classifier
@@ -57,6 +58,7 @@ training:
   min_delta: 0.0               # a new best must beat the old by more than this
   grad_clip: 1.0
   amp: true                    # automatic mixed precision; set false to debug NaN losses
+  channels_last: false         # faster memory layout (about 10% on an L40S for MobileNetV2); not bit-identical
 
 output:
   run_dir: ${HYPERFIND_WORKDIR:-.}/runs/cnn_baseline
