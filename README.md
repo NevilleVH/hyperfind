@@ -184,6 +184,11 @@ data:
   synthetic_max_scans: null   # or an integer: keep a random (split_seed) subset of that many usable synthetic scans
 ```
 
+**Matching the real Poor scans.** Raters record why a plane was graded bad (`artefact_type` in the label files). Among the 193 Poor scans, motion is the commonest reason (and is coronal in 63% of cases), then a field of view that cuts off part of the head, then banding. Two settings follow from that:
+
+- `corruption.orientations` can be a mapping to the number of copies per Good scan, e.g. `{axi: 1, cor: 3, sag: 1}`, to weight the planes.
+- `fov` (off by default) adds a second artefact: the volume content is shifted along one anatomical direction (left-right, front-back or head-to-foot, read from the NIfTI affine) until 5-25% of the head's extent has left the volume, and the space left is filled with zeros. Switch it on with `--set "fov={}"`, or give `orientations`, `cut_fraction`, `axes` and `n_synthetic`. Each TSV row records `corruption_kind` (`motion` or `fov`), and FOV rows also `fov_axis` and `fov_cut_fraction`.
+
 Synthetic rows are complete scans (axial, coronal and sagittal paths plus per-orientation labels), so Models B and C use them like real ones.
 
 Synthetic scans are added to the **training set only**, and only those whose *source participant* is in the training split are used: a synthetic scan is a corrupted copy of a real one, so using copies of validation or test children would leak. A configured `synthetic_label_file` that does not exist is an error, not a silent skip.
@@ -267,6 +272,7 @@ hyperfind/
 │   │   ├── slice_dataset.py      #   slice bags (3 orientations) for Model B
 │   │   ├── volume_dataset.py     #   3 native-plane 3D volumes per scan for Model C
 │   │   ├── plane_labels.py       #   per-plane labels shared by Models A and C
+│   │   ├── fov_corruption.py     #   field-of-view truncation for synthetic Poor scans
 │   │   └── kspace_corruption.py  #   k-space motion simulation for synthetic Poor scans
 │   ├── features/
 │   │   └── iqm.py                #   20 image quality metrics for Model A

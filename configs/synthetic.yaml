@@ -27,6 +27,9 @@ corruption:
   # so each synthetic scan corrupts exactly ONE plane and keeps the source scan's real
   # files for the others.  One synthetic scan per (Good scan, orientation, n_synthetic).
   orientations: [axi, cor, sag]
+  # ...or, to weight the planes, a mapping to the number of copies per Good scan (0 or absent = none).  Among the
+  # real Poor scans flagged for motion, 63% are coronal, 25% sagittal and 12% axial, so for example
+  #   orientations: {axi: 1, cor: 3, sag: 1}
 
   # Phase-encode axis (array axis of the volume: 0, 1 or 2), or "random" to draw one of
   # the two in-plane axes per volume.  Swoop's real direction is unconfirmed; once known,
@@ -62,6 +65,16 @@ corruption:
 output:
   synthetic_dir: ${HYPERFIND_WORKDIR:-.}/data/synthetic_poor     # where NIfTIs and label TSV are saved
   run_dir: ${HYPERFIND_WORKDIR:-.}/runs/synthetic_validation/tb  # TensorBoard IQM overlap logs
+
+# Optional second artefact: the head partly outside the field of view (raters' "fov": head too close to an edge, a
+# section of the brain cut off).  null = off.  A mapping switches it on; what it leaves out takes these defaults:
+#   fov:
+#     orientations: [axi, cor, sag]   # or a mapping to copies per Good scan, as above
+#     cut_fraction: [0.05, 0.25]      # fraction of the head's extent pushed out of the volume
+#     axes: [LR, AP, SI]              # anatomical directions to shift along (one drawn per scan)
+#     n_synthetic: 1
+# Enable with  --set "fov={}"  or  --set "fov={cut_fraction: [0.1, 0.3], axes: [SI]}".
+fov: null
 
 # Compute Bhattacharyya coefficient between real and synthetic Poor IQMs
 validate_iqms: true
