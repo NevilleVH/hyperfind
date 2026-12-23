@@ -51,6 +51,12 @@ corruption:
   max_shift_mm: 6.0
   max_rotation_deg: 5.0
 
+  # Put voxels that are exactly 0 in the source back to exactly 0 after corruption.
+  # Real scans have large exactly-zero background regions that the k-space round
+  # trip fills with small values; without this, that difference identifies the
+  # synthetic scans on its own. false keeps older synthetic sets reproducible.
+  restore_zero_mask: false
+
   # "random": lines scattered over k-space.  "sequential": one contiguous block
   # (the subject moves part-way through the scan)
   line_order: random
