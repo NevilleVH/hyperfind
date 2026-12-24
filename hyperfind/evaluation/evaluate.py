@@ -20,17 +20,20 @@ from pathlib import Path
 
 import numpy as np
 
-from hyperfind.evaluation.metrics import (evaluate_predictions, holm, mcnemar_exact, paired_bootstrap)
+from hyperfind.evaluation.metrics import (evaluate_predictions, holm, mcnemar_exact, paired_bootstrap, point_metrics)
 from hyperfind.evaluation.predictions import PROBA_COLUMNS, load_predictions
 
 logger = logging.getLogger(__name__)
+
+DEFAULT_PAIRED = ("macro_auc", "quadratic_kappa")   # unchanged default: every added metric adds Holm tests
 
 
 def _arrays(df):
     return df["label"].to_numpy(int), df[list(PROBA_COLUMNS)].to_numpy(float)
 
 
-def run(paths, names=None, strata_col=None, n_boot=1000, seed=0, min_per_class=10) -> dict:
+def run(paths, names=None, strata_col=None, n_boot=1000, seed=0, min_per_class=10, paired_metrics=None) -> dict:
+    paired_metrics = tuple(paired_metrics) if paired_metrics else DEFAULT_PAIRED
     names = names or [Path(p).parent.name or Path(p).stem for p in paths]
     if len(set(names)) != len(names):
         raise ValueError(f"model names must be unique, got {names}")
@@ -60,7 +63,7 @@ def run(paths, names=None, strata_col=None, n_boot=1000, seed=0, min_per_class=1
         groups = both["participant_id_a"].to_numpy()
         key = f"{a} vs {b}"
         mc = mcnemar_exact(y, pa, pb)
-        pb_res = paired_bootstrap(y, pa, pb, groups, n_boot=n_boot, seed=seed)
+        pb_res = paired_bootstrap(y, pa, pb, groups, metrics=paired_metrics, n_boot=n_boot, seed=seed)
         out["comparisons"][key] = {"n_shared": int(len(both)), "mcnemar": mc, "paired_bootstrap": pb_res}
         raw[f"{key} | mcnemar"] = mc["p_value"]
         for metric, r in pb_res.items():
@@ -79,12 +82,20 @@ def main(argv=None) -> dict:
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--min-per-class", type=int, default=10,
                     help="strata with fewer scans of any grade are reported without intervals")
+    ap.add_argument("--paired-metrics", nargs="+", default=None, metavar="METRIC",
+                    help="metrics whose paired difference is tested, e.g. macro_auc auc_poor quadratic_kappa "
+                         f"(default: {' '.join(DEFAULT_PAIRED)}; each adds tests to the Holm adjustment)")
     ap.add_argument("--out", default="evaluation.json")
     a = ap.parse_args(argv)
     if a.names and len(a.names) != len(a.predictions):
         ap.error("--names needs one name per predictions file")
     logging.basicConfig(level=logging.INFO, format="%(message)s")
-    res = run(a.predictions, a.names, a.strata_col, a.n_boot, a.seed, a.min_per_class)
+    if a.paired_metrics:
+        known = point_metrics(np.array([0, 1, 2]), np.eye(3))
+        bad = [m for m in a.paired_metrics if m not in known]
+        if bad:
+            ap.error(f"unknown --paired-metrics {bad}; choose from {sorted(known)}")
+    res = run(a.predictions, a.names, a.strata_col, a.n_boot, a.seed, a.min_per_class, a.paired_metrics)
     Path(a.out).write_text(json.dumps(res, indent=2))
     logger.info("Wrote %s", a.out)
     return res

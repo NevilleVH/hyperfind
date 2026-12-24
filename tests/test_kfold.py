@@ -206,7 +206,7 @@ def test_report_end_to_end(tmp_path, capsys):
     auc = lambda n: raw[n]["evaluation"]["metrics"]["auc_poor"]["estimate"]
     assert auc("good") > auc("weak") + 0.1
     assert raw["good"]["evaluation"]["n"] == 80
-    assert (tmp_path / "kfold" / "oof_good.csv").is_file() and "Poor-vs-rest AUC" in out
+    assert (tmp_path / "kfold" / "seeds_1-2" / "oof_good.csv").is_file() and "Poor-vs-rest AUC" in out
 
 
 def test_report_names_the_missing_run(tmp_path):
@@ -215,3 +215,42 @@ def test_report_names_the_missing_run(tmp_path):
     shutil.rmtree(tmp_path / "g1" / "good_f2_s1")
     with pytest.raises(FileNotFoundError, match="good_f2_s1"):
         kfold.main(["--runs-root", str(tmp_path), "--n-folds", "3", "--seeds", "1", "--model", "m=g1:good"])
+
+
+def test_reports_with_other_seed_lists_do_not_overwrite_each_other(tmp_path):
+    _write_runs(tmp_path, "g1", "good", 3, [1, 2], n_part=45)
+    args = ["--runs-root", str(tmp_path), "--n-folds", "3", "--model", "m=g1:good", "--n-boot", "10"]
+    kfold.main(args + ["--seeds", "1", "2"])
+    kfold.main(args + ["--seeds", "1"])
+    two, one = tmp_path / "kfold" / "seeds_1-2", tmp_path / "kfold" / "seeds_1"
+    assert (two / "oof_m_s2.csv").is_file() and not (one / "oof_m_s2.csv").is_file()
+    avg = pd.read_csv(two / "oof_m.csv")
+    single = pd.read_csv(one / "oof_m.csv")
+    assert not np.allclose(avg["p_poor"], single["p_poor"])          # the average is not seed 1 alone
+
+
+def test_a_name_cannot_silently_change_its_source(tmp_path):
+    _write_runs(tmp_path, "g1", "a", 3, [1], n_part=45)
+    _write_runs(tmp_path, "g1", "b", 3, [1], n_part=45, rng_seed=5)
+    base = ["--runs-root", str(tmp_path), "--n-folds", "3", "--seeds", "1", "--n-boot", "10"]
+    kfold.main(base + ["--model", "m=g1:a"])
+    kfold.main(base + ["--model", "m=g1:a"])                          # same source again: fine
+    with pytest.raises(ValueError, match="different predictions under the same name"):
+        kfold.main(base + ["--model", "m=g1:b"])
+    kfold.main(base + ["--model", "m=g1:b", "--out-dir", str(tmp_path / "elsewhere")])
+
+
+def test_paired_metrics_option_adds_poor_auc_and_keeps_the_default(tmp_path):
+    from hyperfind.evaluation import evaluate
+    _write_runs(tmp_path, "g1", "a", 3, [1], n_part=45, quality=2.0)
+    _write_runs(tmp_path, "g1", "b", 3, [1], n_part=45, quality=0.5)
+    kfold.main(["--runs-root", str(tmp_path), "--n-folds", "3", "--seeds", "1", "--model", "a=g1:a", "--model", "b=g1:b",
+                "--n-boot", "10"])
+    d = tmp_path / "kfold" / "seeds_1"
+    default = evaluate.run([d / "oof_a.csv", d / "oof_b.csv"], ["a", "b"], n_boot=30)
+    assert set(default["comparisons"]["a vs b"]["paired_bootstrap"]) == {"macro_auc", "quadratic_kappa"}
+    more = evaluate.run([d / "oof_a.csv", d / "oof_b.csv"], ["a", "b"], n_boot=30,
+                        paired_metrics=["macro_auc", "auc_poor", "quadratic_kappa"])
+    pb = more["comparisons"]["a vs b"]["paired_bootstrap"]
+    assert set(pb) == {"macro_auc", "auc_poor", "quadratic_kappa"} and pb["auc_poor"]["difference"] > 0
+    assert len(more["holm_adjusted_p"]) == len(default["holm_adjusted_p"]) + 1

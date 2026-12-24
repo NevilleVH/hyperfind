@@ -17,8 +17,10 @@ point at a threshold chosen without the fold it is applied to: for each fold the
 whose specificity on the *other* folds is at least ``--target-spec``; the folds' decisions are then pooled.
 The test split is never loaded by a fold run, so nothing here touches it.
 
-The pooled predictions are written to ``--out-dir`` (default ``<R>/kfold``); they carry scan IDs, so keep
-them out of the repository.
+The pooled predictions are written to ``--out-dir`` (default ``<R>/kfold/seeds_<seeds>``, e.g. ``seeds_1-2-3``,
+so reports over different seed lists cannot overwrite each other); they carry scan IDs, so keep them out of the
+repository.  A ``manifest.json`` there records where each name came from, and a report that would give an
+existing name a different source (say ``resnet`` = another variant) stops instead of overwriting it.
 """
 
 from __future__ import annotations
@@ -146,6 +148,22 @@ def format_table(rows) -> str:
     return "\n".join("  ".join(c.ljust(w) for c, w in zip(r, widths)) for r in rows)
 
 
+MANIFEST = "manifest.json"
+
+
+def check_manifest(out_dir: Path, sources: dict) -> dict:
+    """Merge ``sources`` ({name: where it came from}) into the folder's manifest; refuse a changed source."""
+    path = out_dir / MANIFEST
+    known = json.loads(path.read_text()) if path.is_file() else {}
+    clash = {n: (known[n], src) for n, src in sources.items() if n in known and known[n] != src}
+    if clash:
+        detail = "; ".join(f"{n!r} was {old!r}, now {new!r}" for n, (old, new) in clash.items())
+        raise ValueError(f"{out_dir} already holds different predictions under the same name ({detail}); "
+                         f"use another --out-dir or other model names")
+    known.update(sources)
+    return known
+
+
 def load_model(runs_root, spec: str, variant: str, n_folds: int, seeds) -> dict:
     """``{seed: pooled predictions}`` of one variant."""
     per_seed = {}
@@ -164,21 +182,23 @@ def main(argv=None) -> dict:
     ap.add_argument("--target-spec", type=float, default=0.90, help="Poor-vs-rest specificity the thresholds aim for")
     ap.add_argument("--n-boot", type=int, default=1000)
     ap.add_argument("--seed", type=int, default=0)
-    ap.add_argument("--out-dir", default=None)
+    ap.add_argument("--out-dir", default=None, help="default: <runs-root>/kfold/seeds_<seeds>")
     ap.add_argument("--out", default=None, help="write the full results as JSON here")
     a = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(message)s")
 
-    frames, seed_frames = {}, {}
+    frames, seed_frames, sources = {}, {}, {}
     for item in a.model:
         name, sep, ref = item.partition("=")
         spec, sep2, variant = ref.partition(":")
         if not (sep and sep2 and name and spec and variant):
             ap.error(f"--model expects NAME=SPEC:VARIANT, got {item!r}")
         per_seed = load_model(a.runs_root, spec, variant, a.n_folds, a.seeds)
+        sources[name] = f"{spec}:{variant}"
         frames[name] = average(per_seed) if len(per_seed) > 1 else next(iter(per_seed.values()))
         for s, df in per_seed.items():
             seed_frames[f"{name}@s{s}"] = df
+            sources[f"{name}@s{s}"] = f"{spec}:{variant}"
     for item in a.ensemble:
         name, sep, members = item.partition("=")
         parts = members.split("+")
@@ -186,12 +206,15 @@ def main(argv=None) -> dict:
         if not (sep and name and len(parts) >= 2) or unknown:
             ap.error(f"--ensemble expects NAME=A+B with A and B among the --model names, got {item!r}")
         frames[name] = average({p: frames[p] for p in parts})
+        sources[name] = "+".join(parts)
 
-    out_dir = Path(a.out_dir or Path(a.runs_root) / "kfold")
+    out_dir = Path(a.out_dir or Path(a.runs_root) / "kfold" / ("seeds_" + "-".join(str(x) for x in a.seeds)))
     out_dir.mkdir(parents=True, exist_ok=True)
     everything = {**frames, **seed_frames} if len(a.seeds) > 1 else frames
+    manifest = check_manifest(out_dir, {n: sources[n] for n in everything})
     for name, df in everything.items():
         df.to_csv(out_dir / f"oof_{name.replace('@', '_')}.csv", index=False)
+    (out_dir / MANIFEST).write_text(json.dumps(manifest, indent=1))
     rows, raw = summarise(everything, a.target_spec, a.n_boot, a.seed)
     print(format_table(rows))
     print(f"\nn_folds={a.n_folds}, seeds={a.seeds}; intervals resample participants; pooled predictions in {out_dir}")
