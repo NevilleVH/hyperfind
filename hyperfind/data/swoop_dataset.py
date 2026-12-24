@@ -484,3 +484,58 @@ class SwoopDataset:
             return v
 
         return _view(p_train), _view(p_val), _view(p_test)
+
+    def fold_split(
+        self,
+        n_folds: int,
+        fold: int,
+        inner_val_frac: float = 0.10,
+        test_frac: float = 0.15,
+        seed: int = 42,
+    ) -> tuple["SwoopDataset", "SwoopDataset", "SwoopDataset"]:
+        """
+        Return (train, val, held_out) views for fold ``fold`` of an ``n_folds``-fold cross-validation.
+
+        The sealed test participants are carved off first, exactly as in ``split`` (same ``seed``, same
+        participants), and never appear in any view.  The remaining participants are divided into
+        ``n_folds`` folds, stratified on each participant's modal grade; ``held_out`` is fold ``fold``.
+        ``val`` is ``inner_val_frac`` of the other folds' participants: it picks the checkpoint and stops
+        the training, so that the held-out fold only ever produces predictions (a checkpoint chosen on
+        the fold being scored would make the pooled out-of-fold results optimistic).  Participants stay
+        together in one view, so a child's several visits never straddle a boundary.
+        """
+        from sklearn.model_selection import KFold, StratifiedKFold
+
+        if not isinstance(n_folds, int) or n_folds < 2:
+            raise ValueError(f"data.n_folds must be an integer >= 2, got {n_folds!r}")
+        if not isinstance(fold, int) or not 0 <= fold < n_folds:
+            raise ValueError(f"data.fold must be an integer in [0, {n_folds - 1}], got {fold!r}")
+        if not 0.0 < inner_val_frac < 0.5:
+            raise ValueError(f"data.inner_val_frac must be in (0, 0.5), got {inner_val_frac!r}")
+
+        participants = self.df["participant_id"].unique()
+        part_label = pd.Series(
+            self.df.groupby("participant_id")["label"].agg(lambda x: x.mode()[0]).reindex(participants).to_numpy(),
+            index=participants,
+        )
+        p_trainval, _ = _split_participants(participants, test_frac, seed, part_label.to_numpy())
+        lab = part_label.reindex(p_trainval).to_numpy()      # labels in p_trainval's own order
+
+        try:
+            splitter = StratifiedKFold(n_splits=n_folds, shuffle=True, random_state=seed)
+            parts = list(splitter.split(p_trainval, lab))
+        except ValueError as e:
+            logger.warning("Stratified folds not possible (%s); using random participant folds.", e)
+            parts = list(KFold(n_splits=n_folds, shuffle=True, random_state=seed).split(p_trainval))
+        rest_idx, held_idx = parts[fold]
+        p_rest, p_held = p_trainval[rest_idx], p_trainval[held_idx]
+        p_train, p_val = _split_participants(p_rest, inner_val_frac, seed, part_label.reindex(p_rest).to_numpy())
+
+        def _view(parts_):
+            v = object.__new__(SwoopDataset)
+            v.data_root = self.data_root
+            v.qc_col = self.qc_col
+            v.df = self.df[self.df["participant_id"].isin(parts_)].reset_index(drop=True)
+            return v
+
+        return _view(p_train), _view(p_val), _view(p_held)
