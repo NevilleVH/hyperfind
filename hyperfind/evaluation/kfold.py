@@ -137,12 +137,13 @@ def summarise(frames: dict, target_spec: float, n_boot: int, seed: int) -> tuple
         op = poor_operating_point(df, target_spec, n_boot, seed)
         m = ev["metrics"]
         within = bootstrap_within_group_auc((df["label"] == POOR).to_numpy(), df["p_poor"].to_numpy(),
-                                            df["age_group"].to_numpy(), df["participant_id"].to_numpy(), n_boot, seed)
-        raw[name] = {"evaluation": ev, "poor_operating_point": op, "poor_auc_within_age": list(within)}
+                                            np.array([stratum(s) for s in df["scan_id"]]),
+                                            df["participant_id"].to_numpy(), n_boot, seed)
+        raw[name] = {"evaluation": ev, "poor_operating_point": op, "poor_auc_within_dataset_age": list(within)}
         rows.append([name, str(ev["n"]), str(int((df["label"] == POOR).sum())),
                      _fmt(m["macro_auc"]), _fmt(m["auc_poor"]), _fmt3(within), _fmt(m["quadratic_kappa"]),
                      _fmt3(op["sensitivity"]), _fmt3(op["specificity"])])
-    header = ["model", "n", "n Poor", "macro AUC", "Poor-vs-rest AUC", "Poor AUC within age", "quadratic kappa",
+    header = ["model", "n", "n Poor", "macro AUC", "Poor-vs-rest AUC", "Poor AUC within dataset+age", "quadratic kappa",
               f"Poor sens @ spec>={target_spec:g}", "Poor spec"]
     return [header, *rows], raw
 

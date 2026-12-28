@@ -69,9 +69,9 @@ def test_report_has_within_age_auc_and_by_age_table(tmp_path, capsys):
     raw = kfold.main(["--runs-root", str(tmp_path), "--n-folds", "4", "--seeds", "1", "--model", "m=spec:v",
                       "--n-boot", "40", "--by-age"])
     out = capsys.readouterr().out
-    est, lo, hi = raw["m"]["poor_auc_within_age"]
+    est, lo, hi = raw["m"]["poor_auc_within_dataset_age"]
     assert 0.5 < est <= 1 and lo <= est <= hi
-    assert "Poor AUC within age" in out and "By dataset and age group" in out
+    assert "Poor AUC within dataset+age" in out and "By dataset and age group" in out
     assert "Khula 3M" in out and "SPACE 3M" in out and "SPACE 6M" in out
     pooled = pd.read_csv(tmp_path / "kfold" / "seeds_1" / "oof_m.csv")
     assert set(pooled["age_group"]) == {"3M", "6M", "12M"}                 # SPACE T1, T2 -> 3M, 6M
