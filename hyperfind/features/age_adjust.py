@@ -17,11 +17,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from hyperfind.evaluation.strata import age_months, timepoint
-
-
-def _dataset(scan_name: str) -> str:
-    return "space" if np.isnan(age_months(scan_name)) else "khula"
+from hyperfind.evaluation.strata import dataset as _dataset, timepoint
 
 
 class AgeReference:

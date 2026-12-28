@@ -4,17 +4,28 @@ import pandas as pd
 import pytest
 
 from hyperfind.evaluation import kfold
-from hyperfind.evaluation.strata import age_group, age_months, group_order, within_group_auc
+from hyperfind.evaluation.strata import age_group, age_months, dataset, group_order, stratum, within_group_auc
 from hyperfind.features.age_adjust import AgeReference
 from hyperfind.models.rf_planes import PlaneFeatures
 
 
 def test_age_groups_from_scan_names():
-    assert age_months("191_123_12M") == 12 and np.isnan(age_months("582_9_T2"))
+    assert age_months("191_123_12M") == 12 and dataset("191_123_12M") == "Khula"
     assert [age_group(f"191_1_{m}M") for m in (3, 6, 12, 18, 24, 36, 54)] == [
-        "Khula 3M", "Khula 6M", "Khula 12M", "Khula 18-24M", "Khula 18-24M", "Khula 36M+", "Khula 36M+"]
-    assert age_group("582_5_T3") == "SPACE T3"
-    assert group_order(["SPACE T2", "Khula 36M+", "Khula 3M", "SPACE T1"]) == ["Khula 3M", "Khula 36M+", "SPACE T1", "SPACE T2"]
+        "3M", "6M", "12M", "18-24M", "18-24M", "36M+", "36M+"]
+    assert dataset("582_5_T3") == "SPACE"
+
+
+def test_space_visits_are_mapped_to_ages():
+    assert [age_months(f"582_1_T{v}") for v in range(1, 6)] == [3, 6, 12, 18, 24]
+    assert [age_group(f"582_1_T{v}") for v in range(1, 6)] == ["3M", "6M", "12M", "18-24M", "18-24M"]
+    assert stratum("582_9_T1") == "SPACE 3M" and stratum("191_9_3M") == "Khula 3M"
+    assert np.isnan(age_months("582_9_T9")) and age_group("582_9_T9").startswith("unknown age")
+
+
+def test_strata_are_ordered_khula_first_youngest_first():
+    got = group_order(["SPACE 6M", "Khula 36M+", "Khula 3M", "SPACE 3M", "unknown age (T9)", "Khula 12M"])
+    assert got == ["Khula 3M", "Khula 12M", "Khula 36M+", "SPACE 3M", "SPACE 6M", "unknown age (T9)"]
 
 
 def test_within_group_auc_ignores_an_age_trend():
@@ -60,9 +71,10 @@ def test_report_has_within_age_auc_and_by_age_table(tmp_path, capsys):
     out = capsys.readouterr().out
     est, lo, hi = raw["m"]["poor_auc_within_age"]
     assert 0.5 < est <= 1 and lo <= est <= hi
-    assert "Poor AUC within age" in out and "By age group" in out and "Khula 3M" in out and "SPACE T1" in out
+    assert "Poor AUC within age" in out and "By dataset and age group" in out
+    assert "Khula 3M" in out and "SPACE 3M" in out and "SPACE 6M" in out
     pooled = pd.read_csv(tmp_path / "kfold" / "seeds_1" / "oof_m.csv")
-    assert set(pooled["age_group"]) == {"Khula 3M", "Khula 6M", "Khula 12M", "SPACE T1", "SPACE T2"}
+    assert set(pooled["age_group"]) == {"3M", "6M", "12M"}                 # SPACE T1, T2 -> 3M, 6M
 
 
 def test_by_age_marks_a_group_with_too_few_poor_scans(tmp_path, capsys):
