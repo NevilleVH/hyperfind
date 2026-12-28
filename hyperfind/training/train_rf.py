@@ -41,6 +41,7 @@ from hyperfind.data.slice_dataset import DEFAULT_SLICE_AXES
 from hyperfind.data.swoop_dataset import SwoopDataset, INT_TO_STR, N_CLASSES
 from hyperfind.data.plane_labels import plane_labels
 from hyperfind.evaluation.predictions import export_predictions
+from hyperfind.features.age_adjust import AgeReference
 from hyperfind.features.iqm import FEATURE_NAMES, extract_iqms, is_degenerate
 from hyperfind.models.rf_planes import IGNORE, MODES, PLANES, PlaneFeatures, PlaneRF
 from hyperfind.utils.config import add_config_args, load_config, save_resolved_config
@@ -220,6 +221,11 @@ def main(cfg: dict):
     f_train = extract_planes(train_ds, cache_dir, n_jobs=n_jobs)
     f_val   = extract_planes(val_ds,   cache_dir, n_jobs=n_jobs)
     f_test  = extract_planes(test_ds,  cache_dir, n_jobs=n_jobs)
+    if model_cfg.get("age_adjust", False):
+        # subtract the median IQMs of the training Good scans of the same age (training scans only; see the module)
+        ref = AgeReference().fit(f_train)
+        f_train, f_val, f_test = (ref.apply(f) for f in (f_train, f_val, f_test))
+        logger.info("Age adjustment on: IQMs are relative to the median Good scan of the same timepoint.")
 
     # 3. Train
     logger.info("Training Random Forest...")

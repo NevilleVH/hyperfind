@@ -23,3 +23,5 @@ variants:
     model.mode: shared
   concat:
     model.mode: concat
+  age_adjust:                   # IQMs relative to the Good scans of the same age; compare within-age AUCs (kfold --by-age)
+    model.age_adjust: true
