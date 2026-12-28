@@ -36,7 +36,7 @@ import pandas as pd
 
 from hyperfind.evaluation.metrics import _members, _draw, evaluate_predictions
 from hyperfind.evaluation.predictions import PROBA_COLUMNS, load_predictions
-from hyperfind.evaluation.strata import age_group, bootstrap_within_group_auc, group_order
+from hyperfind.evaluation.strata import age_group, bootstrap_within_group_auc, group_order, stratum
 
 logger = logging.getLogger(__name__)
 
@@ -148,18 +148,19 @@ def summarise(frames: dict, target_spec: float, n_boot: int, seed: int) -> tuple
 
 
 def by_age_table(frames: dict, target_spec: float, n_boot: int, seed: int, min_poor: int = 8) -> list:
-    """Per age group and model: scans by grade, Poor-vs-rest AUC, and Poor sensitivity / specificity at the
-    fold-chosen thresholds.  Intervals resample participants within the group; a group with fewer than
+    """Per dataset-and-age group (``Khula 3M``, ``SPACE 3M``, ...) and model: scans by grade, Poor-vs-rest AUC, and
+    Poor sensitivity / specificity at the fold-chosen thresholds.  Intervals resample participants within the group; a group with fewer than
     ``min_poor`` Poor scans (or no other scans) is counted but not scored."""
     from sklearn.metrics import roc_auc_score
     rng = np.random.default_rng(seed)
-    rows = [["model", "age group", "n Good", "n Unsure", "n Poor", "Poor-vs-rest AUC",
+    rows = [["model", "group", "n Good", "n Unsure", "n Poor", "Poor-vs-rest AUC",
              f"Poor sens @ spec>={target_spec:g}", "Poor spec"]]
     for name, df in frames.items():
         y = df["label"].to_numpy()
         is_poor, p, call = (y == POOR), df["p_poor"].to_numpy(), poor_decisions(df, target_spec)
-        for g in group_order(df["age_group"]):
-            m = (df["age_group"] == g).to_numpy()
+        strata = np.array([stratum(s) for s in df["scan_id"]])
+        for g in group_order(strata):
+            m = strata == g
             counts = [int((m & (y == k)).sum()) for k in (0, 1, 2)]
             row = [name, g, *[str(c) for c in counts]]
             if counts[2] < min_poor or counts[0] + counts[1] == 0:
@@ -218,7 +219,7 @@ def main(argv=None) -> dict:
     ap.add_argument("--n-boot", type=int, default=1000)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--by-age", action="store_true",
-                    help="also print the metrics per age group (Khula 3M ... 36M+, SPACE T1 ...)")
+                    help="also print the metrics per dataset and age group (Khula 3M ... Khula 36M+, SPACE 3M ... SPACE 24M)")
     ap.add_argument("--out-dir", default=None, help="default: <runs-root>/kfold/seeds_<seeds>")
     ap.add_argument("--out", default=None, help="write the full results as JSON here")
     a = ap.parse_args(argv)
@@ -255,7 +256,7 @@ def main(argv=None) -> dict:
     rows, raw = summarise(everything, a.target_spec, a.n_boot, a.seed)
     print(format_table(rows))
     if a.by_age:
-        print("\nBy age group (Poor-vs-rest; sensitivity and specificity at the thresholds above):")
+        print("\nBy dataset and age group (Poor-vs-rest; sensitivity and specificity at the thresholds above):")
         print(format_table(by_age_table(everything, a.target_spec, a.n_boot, a.seed)))
     print(f"\nn_folds={a.n_folds}, seeds={a.seeds}; intervals resample participants; pooled predictions in {out_dir}")
     if a.out:
