@@ -36,6 +36,7 @@ import pandas as pd
 
 from hyperfind.evaluation.metrics import _members, _draw, evaluate_predictions
 from hyperfind.evaluation.predictions import PROBA_COLUMNS, load_predictions
+from hyperfind.evaluation.strata import age_group, bootstrap_within_group_auc, group_order
 
 logger = logging.getLogger(__name__)
 
@@ -53,6 +54,7 @@ def pool_folds(frames: dict) -> pd.DataFrame:
     """``{fold: predictions}`` -> one frame with a ``fold`` column; every scan must be in exactly one fold."""
     parts = [df.assign(fold=int(k)) for k, df in sorted(frames.items())]
     out = pd.concat(parts, ignore_index=True)
+    out["age_group"] = [age_group(s) for s in out["scan_id"]]
     if out["scan_id"].duplicated().any():
         dup = out.loc[out["scan_id"].duplicated(), "scan_id"].head(3).tolist()
         raise ValueError(f"scans in more than one fold, e.g. {dup}")
@@ -65,7 +67,7 @@ def pool_folds(frames: dict) -> pd.DataFrame:
 def average(frames: dict) -> pd.DataFrame:
     """Mean of the probabilities of several pooled predictions over the scans they share."""
     names = list(frames)
-    out = frames[names[0]][["scan_id", "label", "participant_id", "fold"]].copy()
+    out = frames[names[0]][["scan_id", "label", "participant_id", "fold", "age_group"]].copy()
     for n in names[1:]:
         out = out.merge(frames[n][["scan_id", "label"]], on="scan_id", suffixes=("", "_other"))
         if (out["label"] != out["label_other"]).any():
@@ -134,13 +136,46 @@ def summarise(frames: dict, target_spec: float, n_boot: int, seed: int) -> tuple
                                   df["participant_id"].to_numpy(), None, n_boot, seed)
         op = poor_operating_point(df, target_spec, n_boot, seed)
         m = ev["metrics"]
-        raw[name] = {"evaluation": ev, "poor_operating_point": op}
+        within = bootstrap_within_group_auc((df["label"] == POOR).to_numpy(), df["p_poor"].to_numpy(),
+                                            df["age_group"].to_numpy(), df["participant_id"].to_numpy(), n_boot, seed)
+        raw[name] = {"evaluation": ev, "poor_operating_point": op, "poor_auc_within_age": list(within)}
         rows.append([name, str(ev["n"]), str(int((df["label"] == POOR).sum())),
-                     _fmt(m["macro_auc"]), _fmt(m["auc_poor"]), _fmt(m["quadratic_kappa"]),
+                     _fmt(m["macro_auc"]), _fmt(m["auc_poor"]), _fmt3(within), _fmt(m["quadratic_kappa"]),
                      _fmt3(op["sensitivity"]), _fmt3(op["specificity"])])
-    header = ["model", "n", "n Poor", "macro AUC", "Poor-vs-rest AUC", "quadratic kappa",
+    header = ["model", "n", "n Poor", "macro AUC", "Poor-vs-rest AUC", "Poor AUC within age", "quadratic kappa",
               f"Poor sens @ spec>={target_spec:g}", "Poor spec"]
     return [header, *rows], raw
+
+
+def by_age_table(frames: dict, target_spec: float, n_boot: int, seed: int, min_poor: int = 8) -> list:
+    """Per age group and model: scans by grade, Poor-vs-rest AUC, and Poor sensitivity / specificity at the
+    fold-chosen thresholds.  Intervals resample participants within the group; a group with fewer than
+    ``min_poor`` Poor scans (or no other scans) is counted but not scored."""
+    from sklearn.metrics import roc_auc_score
+    rng = np.random.default_rng(seed)
+    rows = [["model", "age group", "n Good", "n Unsure", "n Poor", "Poor-vs-rest AUC",
+             f"Poor sens @ spec>={target_spec:g}", "Poor spec"]]
+    for name, df in frames.items():
+        y = df["label"].to_numpy()
+        is_poor, p, call = (y == POOR), df["p_poor"].to_numpy(), poor_decisions(df, target_spec)
+        for g in group_order(df["age_group"]):
+            m = (df["age_group"] == g).to_numpy()
+            counts = [int((m & (y == k)).sum()) for k in (0, 1, 2)]
+            row = [name, g, *[str(c) for c in counts]]
+            if counts[2] < min_poor or counts[0] + counts[1] == 0:
+                rows.append(row + [f"(<{min_poor} Poor)", "", ""])
+                continue
+            idx = np.flatnonzero(m)
+            members = _members(df["participant_id"].to_numpy()[idx], len(idx))
+            est = (roc_auc_score(is_poor[idx], p[idx]), *sens_spec(is_poor[idx], call[idx]))
+            reps = []
+            for _ in range(n_boot):
+                i = idx[_draw(members, rng)]
+                reps.append((roc_auc_score(is_poor[i], p[i]) if 0 < is_poor[i].sum() < len(i) else np.nan,
+                             *sens_spec(is_poor[i], call[i])))
+            lo, hi = np.nanpercentile(np.array(reps, float), [2.5, 97.5], axis=0)
+            rows.append(row + [_fmt3((est[k], lo[k], hi[k])) for k in range(3)])
+    return rows
 
 
 def format_table(rows) -> str:
@@ -182,6 +217,8 @@ def main(argv=None) -> dict:
     ap.add_argument("--target-spec", type=float, default=0.90, help="Poor-vs-rest specificity the thresholds aim for")
     ap.add_argument("--n-boot", type=int, default=1000)
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--by-age", action="store_true",
+                    help="also print the metrics per age group (Khula 3M ... 36M+, SPACE T1 ...)")
     ap.add_argument("--out-dir", default=None, help="default: <runs-root>/kfold/seeds_<seeds>")
     ap.add_argument("--out", default=None, help="write the full results as JSON here")
     a = ap.parse_args(argv)
@@ -217,6 +254,9 @@ def main(argv=None) -> dict:
     (out_dir / MANIFEST).write_text(json.dumps(manifest, indent=1))
     rows, raw = summarise(everything, a.target_spec, a.n_boot, a.seed)
     print(format_table(rows))
+    if a.by_age:
+        print("\nBy age group (Poor-vs-rest; sensitivity and specificity at the thresholds above):")
+        print(format_table(by_age_table(everything, a.target_spec, a.n_boot, a.seed)))
     print(f"\nn_folds={a.n_folds}, seeds={a.seeds}; intervals resample participants; pooled predictions in {out_dir}")
     if a.out:
         Path(a.out).write_text(json.dumps(raw, indent=2))

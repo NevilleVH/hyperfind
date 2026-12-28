@@ -28,6 +28,9 @@ model:
   #   shared     one forest on all planes (plane as a feature) on the plane labels; overall = worst
   #   concat     one forest on the three planes' IQMs concatenated, on the overall label
   mode: per_plane
+  # true = express every IQM relative to the median Good training scan of the same timepoint (hyperfind/features/
+  # age_adjust.py), so the forest cannot score a scan higher just because the child is young.  Fitted on the training scans only.
+  age_adjust: false
   n_estimators: 500
   max_depth: null                            # null = fully grown trees
   min_samples_leaf: 2
