@@ -19,7 +19,9 @@ from sklearn.metrics import roc_auc_score
 
 from hyperfind.evaluation.metrics import _draw, _members
 
-# ASSUMPTION, not confirmed with the study team: SPACE visits T1..T5 took place at these ages (months).
+# Nominal age (months) of SPACE visits T1..T5.  Checked against the ``age`` column (days) of the SPACE label file:
+# median age at T1..T5 is 90, 192, 345, 513 and 720 days (about 3, 6, 11, 17 and 24 months; ranges 69-151, 130-296,
+# 282-505, 471-668 and 702-793 days).  Khula scans carry only their nominal timepoint, so SPACE uses the nominal age too.
 SPACE_VISIT_MONTHS = {"T1": 3, "T2": 6, "T3": 12, "T4": 18, "T5": 24}
 AGE_GROUPS = ("3M", "6M", "12M", "18-24M", "36M+")
 
