@@ -14,6 +14,10 @@ data:
   qc_col: QC_all_T2
   dataset_filter: [khula, space]
 
+  # Keep only scans at these ages in months, both ends included (the protocol's range); null = all ages.  Applied after the
+  # split, so it never moves a child between train, validation, test or folds (hyperfind/data/age_filter.py).
+  age_range_months: [3, 36]
+
   val_frac: 0.15
   test_frac: 0.15
   # k-fold cross-validation (see README): both null = the ordinary train / val / test split.  With both set, a run

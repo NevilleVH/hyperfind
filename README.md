@@ -44,6 +44,16 @@ HYPERFIND expects the data in the flat layout below:
 
 **Splits are made at participant level**, stratified by label, so a child's scans from different timepoints always land in the same split (no timepoint leakage between train, validation and test).
 
+**Age range.** `data.age_range_months` (`[3, 36]` in every config, the range the protocol covers; `null` keeps all ages) removes scans outside that range, which are the Khula 54-month visits. It is applied after the participants have been assigned, so the split and the folds are the ones the unfiltered data gives and no child moves between them; filtering first would redraw them. Synthetic scans made from a removed scan are left out too. Ages come from the scan name, with SPACE visits T1-T5 at 3, 6, 12, 18 and 24 months, and a scan with no known age is an error. Caches need no clearing: they are looked up by the name of a scan that is in the split, so files of removed scans are never read. To check the split on the real data, and against the predictions of runs made before the filter:
+
+```bash
+python -m hyperfind.data.check_age_filter --config configs/cnn.yaml configs/local.yaml --n-folds 5 \
+    --previous-folds "$HYPERFIND_WORKDIR/runs_kfold/cnn_grid/backbone_mobilenet_v3_f{fold}_s1" \
+    --previous-run "$HYPERFIND_WORKDIR/runs/cnn_grid/backbone_mobilenet_v3_s1"
+```
+
+It never opens a `predictions_test.csv`. Runs from before the filter used all ages, so give new runs their own `--runs-root`: `--skip-existing` would otherwise count the old runs as done.
+
 ## Installation
 
 ```bash
@@ -306,6 +316,8 @@ hyperfind/
 │   ├── grid.py                   #   launch / collect experiment grids
 │   ├── data/
 │   │   ├── swoop_dataset.py      #   scan discovery, label join, participant-level splits
+│   │   ├── age_filter.py         #   age range, applied after the split
+│   │   ├── check_age_filter.py   #   checks that the age filter leaves the split and folds unchanged
 │   │   ├── slice_dataset.py      #   slice bags (3 orientations) for Model B
 │   │   ├── volume_dataset.py     #   3 native-plane 3D volumes per scan for Model C
 │   │   ├── augment.py            #   online augmentation levels for Models B and C

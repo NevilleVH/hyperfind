@@ -167,13 +167,14 @@ def test_trainers_pass_the_synthetic_cap_and_the_split_seed(tmp_path, monkeypatc
     root, xl = _dataset(tmp_path)
     calls = []
 
-    def spy(tsv, train_participants=None, max_scans=None, seed=0, kinds=None):
-        calls.append({"tsv": tsv, "max_scans": max_scans, "seed": seed, "kinds": kinds,
+    def spy(tsv, train_participants=None, max_scans=None, seed=0, kinds=None, age_range=None):
+        calls.append({"tsv": tsv, "max_scans": max_scans, "seed": seed, "kinds": kinds, "age_range": age_range,
                       "n_participants": len(list(train_participants))})
         return pd.DataFrame()
 
     monkeypatch.setattr(f"hyperfind.training.train_{trainer}.load_synthetic_rows", spy)
-    data = {"synthetic_label_file": "synthetic.tsv", "synthetic_max_scans": 7, "synthetic_kinds": ["fov"]}
+    data = {"synthetic_label_file": "synthetic.tsv", "synthetic_max_scans": 7, "synthetic_kinds": ["fov"],
+            "age_range_months": [3, 36]}
     if trainer == "cnn":
         import hyperfind.training.train_cnn as t
         cfg_data = {**_data(root, xl), **data}
@@ -194,6 +195,7 @@ def test_trainers_pass_the_synthetic_cap_and_the_split_seed(tmp_path, monkeypatc
     assert len(calls) == 1
     assert (calls[0]["tsv"], calls[0]["max_scans"], calls[0]["seed"]) == ("synthetic.tsv", 7, 9)
     assert calls[0]["kinds"] == ["fov"]
+    assert calls[0]["age_range"] == [3, 36]
     assert calls[0]["n_participants"] > 0
 
 
@@ -236,3 +238,16 @@ def test_cnn_trains_end_to_end_with_another_backbone_and_channels_last(tmp_path,
             "output": {"run_dir": str(tmp_path / backbone), "cache_dir": str(tmp_path / f"{backbone}_cache")},
             "device": "cpu", "seed": 1, "num_workers": 0})
     assert (tmp_path / backbone / "results.json").is_file()
+
+
+def test_the_age_range_reaches_every_model_even_with_the_removed_scans_cached(tmp_path, monkeypatch):
+    root, xl = _dataset(tmp_path, n=32)                               # every child has a 3M and a 6M visit
+    runs = (_run_rf, _run_resnet3d, _run_cnn)
+    everything = [run(tmp_path, root, xl) for run in runs]            # fills the caches with all scans
+    assert any(tmp_path.glob("*_cache/*6M*"))
+    plain = _data
+    monkeypatch.setitem(globals(), "_data", lambda *a: {**plain(*a), "age_range_months": [3, 5]})
+    for run, before in zip(runs, everything):
+        after = run(tmp_path, root, xl)
+        for split in ("val", "test"):
+            assert after[split] == {s for s in before[split] if s.endswith("_3M")}
