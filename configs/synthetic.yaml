@@ -12,6 +12,9 @@ data:
   qc_col: QC_all_T2
   dataset_filter: [khula, space]
 
+  # Keep only scans at these ages in months, both ends included (the protocol's range); null = all ages.
+  age_range_months: [3, 36]
+
   # Optional: only corrupt a subset of Good scans (handy for a quick local test)
   # max_scans: 40
 

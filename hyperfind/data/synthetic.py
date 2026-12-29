@@ -27,6 +27,7 @@ from typing import Iterable, Optional
 
 import pandas as pd
 
+from hyperfind.data.age_filter import check_age_range, in_age_range
 from hyperfind.data.swoop_dataset import IGNORE_LABEL, RAW_TO_INT
 
 logger = logging.getLogger(__name__)
@@ -41,6 +42,7 @@ def load_synthetic_rows(
     max_scans: Optional[int] = None,
     seed: int = 0,
     kinds: Optional[Iterable[str]] = None,
+    age_range=None,
 ) -> pd.DataFrame:
     """
     Read a synthetic-label TSV and return rows ready to append to the training set.
@@ -57,6 +59,9 @@ def load_synthetic_rows(
         after the leakage filter and before ``max_scans``.  TSVs written before FOV truncation existed
         have no such column; all their rows are motion.  Asking for a kind that leaves no rows is an
         error, so a run cannot silently train without synthetic scans.  None keeps every kind.
+    age_range : (low, high) | None
+        Keep only copies of scans inside this age range in months (``data.age_range_months``), going by the TSV's
+        ``source_scan`` column.  Without it, a copy of a scan that the age filter removed could still be trained on.
     max_scans : int | None
         Keep at most this many synthetic scans, drawn at random (``seed``) from those that
         remain after the leakage and kind filters.  Lets one generated set serve a dose-response
@@ -128,6 +133,16 @@ def load_synthetic_rows(
                 "Excluding %d synthetic scans derived from validation/test participants "
                 "(avoids leakage); keeping %d.", int((~keep).sum()), int(keep.sum()),
             )
+        df = df[keep]
+
+    if check_age_range(age_range) is not None and not df.empty:
+        if "source_scan" not in df.columns:
+            raise ValueError(f"{tsv_path} has no source_scan column, so data.age_range_months cannot be applied to it. "
+                             "Regenerate it with scripts/generate_synthetic.py.")
+        keep = in_age_range(df["source_scan"], age_range)
+        if (~keep).any():
+            logger.info("Excluding %d synthetic scans made from scans outside %s months; keeping %d.",
+                        int((~keep).sum()), list(age_range), int(keep.sum()))
         df = df[keep]
 
     if kinds is not None:

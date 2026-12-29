@@ -39,6 +39,7 @@ import numpy as np
 import pandas as pd
 from torch.utils.tensorboard import SummaryWriter
 
+from hyperfind.data.age_filter import in_age_range
 from hyperfind.data.slice_dataset import DEFAULT_SLICE_AXES
 from hyperfind.data.swoop_dataset import SwoopDataset
 from hyperfind.data.fov_corruption import FovConfig, generate_fov_poor
@@ -133,6 +134,11 @@ def main(cfg: dict):
         max_scans=cfg["data"].get("max_scans"),
         subset_seed=seed,
     )
+    # No split is made here, so the scans outside the age range can simply be dropped
+    keep = in_age_range(ds.df["scan_name"], cfg["data"].get("age_range_months"))
+    if not keep.all():
+        logger.info("Age filter: dropped %d scans outside %s months.", int((~keep).sum()), cfg["data"]["age_range_months"])
+        ds.df = ds.df[keep].reset_index(drop=True)
 
     good_df = ds.df[ds.df["label"] == 0].reset_index(drop=True)
     poor_df = ds.df[ds.df["label"] == 2].reset_index(drop=True)
