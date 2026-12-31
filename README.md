@@ -190,6 +190,17 @@ Runs are named `<variant>_f<fold>_s<seed>` and set `data.n_folds` / `data.fold` 
 
 `hyperfind.evaluation.kfold` pools each seed's folds (every scan is scored once, by a model that never trained on that participant), averages the seeds' probabilities, and reports macro AUC, Poor-vs-rest AUC and quadratic kappa with participant-level intervals, plus Poor sensitivity and specificity at a threshold chosen without the fold it is applied to (`--target-spec`, default 0.90, on the other folds). `NAME@s<seed>` rows are the single seeds; `--ensemble` averages models. The pooled predictions go to `<R>/kfold/seeds_<seeds>/` (so reports over different seed lists cannot overwrite each other; a `manifest.json` stops a name from silently changing its source) and carry scan IDs: keep them out of the repository. The table also gives `Poor AUC within dataset+age`: Poor against the rest only inside a dataset-and-age group (`Khula 3M`, `SPACE 3M`, ...; the groups of `--by-age`), averaged over the groups with weights by the number of Poor x rest pairs. Younger children are more often Poor, so a model that simply scores younger scans higher scores better on the pooled AUC than it is at telling good from bad scans of the same age; the within-group figure removes that (and any difference in score level between the datasets, which pooling the datasets at one age would let count as detection). `--by-age` adds a per-group table by dataset and age (`Khula 3M`, `SPACE 3M`, ...; scans by grade, Poor-vs-rest AUC, Poor sensitivity and specificity at the fold-chosen thresholds). The age groups come from the scan name and are written to the pooled files as `age_group`. SPACE visits T1-T5 are taken to be at 3, 6, 12, 18 and 24 months (`SPACE_VISIT_MONTHS` in `hyperfind/evaluation/strata.py`; checked against the `age` column of the SPACE label file, whose median age at T1-T5 is 90, 192, 345, 513 and 720 days). `evaluate --strata-col age_group` can also use that column. The forest has `model.age_adjust: true` (the `age_adjust` variant of `experiments/rf_mode.yaml`): each IQM is taken relative to the median Good training scan of the same timepoint, fitted on the training scans only. To test the difference between pooled models, run `python -m hyperfind.evaluation.evaluate` on those files; `--paired-metrics macro_auc auc_poor quadratic_kappa` adds the Poor-vs-rest AUC (the default tests macro AUC and kappa only, so earlier results keep their Holm adjustment).
 
+### Final test-set evaluation
+
+`hyperfind.evaluation.final_test` scores the sealed test split once, in two steps:
+
+```bash
+python -m hyperfind.evaluation.final_test freeze --runs-root O --kfold-root K --out-dir D   # reads no test prediction
+python -m hyperfind.evaluation.final_test score --out-dir D                                 # opens the test predictions
+```
+
+`O` holds the ordinary-split runs (seeds 1 to 5) and `K` the k-fold runs already pooled by `hyperfind.evaluation.kfold`. The rule was fixed on 30 December 2026, so the models, seeds, target specificity (0.85), success floors and scan counts are constants in the module, not options. Each model's primary threshold comes from the validation split and decides the success criteria; a secondary one from the pooled out-of-fold predictions is reported beside it. `freeze` saves the thresholds with the date and commit and never replaces them. `score` stops if a validation or out-of-fold file changed since, or if results already exist. `D` holds predictions with scan IDs: keep it out of the repository.
+
 ### Online augmentation
 
 `data.augmentation` (Models B and C, training set only) picks how training images are varied on the fly:
@@ -340,7 +351,8 @@ hyperfind/
 │   ├── evaluation/
 │   │   ├── metrics.py            #   three-class metrics, participant-level intervals, model comparison
 │   │   ├── predictions.py        #   predictions file (scan, rated grade, class probabilities)
-│   │   └── evaluate.py           #   command line: evaluate and compare models from predictions files
+│   │   ├── evaluate.py           #   command line: evaluate and compare models from predictions files
+│   │   └── final_test.py         #   freeze the Poor thresholds, then score the test split once
 │   └── utils/
 │       ├── config.py             #   multi-file config merge, --set overrides, output subdir
 │       ├── device.py             #   auto/cpu/cuda/mps device selection
